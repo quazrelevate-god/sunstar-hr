@@ -76,9 +76,10 @@ select * from (values
 where not exists (select 1 from public.sunstar_loans);
 
 -- January–October 2026 from the owners' Monthly Financial Performance
--- Statement. Blank visa months are entered as 0. Aug–Oct carry the EMI total
--- exactly as on that sheet (Toyota shown as 2,416 instead of 2,146) so the
--- cash figures match it to the fils; clear emi_override once confirmed.
+-- Statement. Blank visa months are entered as 0. That sheet showed the Toyota
+-- EMI as 2,416 for Aug–Oct — a typo for 2,146 (confirmed 2026-12-03) — so no
+-- month overrides the loans list; Aug–Oct net cash is 270 higher than the
+-- sheet's figure in each of those months.
 insert into public.sunstar_finance_months (year, month, revenue, opex, salaries, visa, received, other_payments, emi_override) values
   (2026,  1, 278190.84, 123167.35,  93445.02, 16738, 297089.70, 0, null),
   (2026,  2, 251671.50, 107984.50,  94656.34,     0, 243509.30, 0, null),
@@ -87,7 +88,7 @@ insert into public.sunstar_finance_months (year, month, revenue, opex, salaries,
   (2026,  5, 235527.89, 104224.28,  98638.54,     0, 252849.98, 0, null),
   (2026,  6, 235794.86, 107012.45,  96570.08,  5831, 264994.82, 0, null),
   (2026,  7, 229553.69,  99487.25,  98272.20,  5831, 218127.96, 0, null),
-  (2026,  8, 244007.81, 116482.35, 106412.41,     0, 182556.52, 0, 8156),
-  (2026,  9, 264880.40, 117176.23, 118857.42,     0, 199673.71, 0, 8156),
-  (2026, 10, 315264.72, 119325.50, 116114.33, 17493, 267332.91, 0, 8156)
+  (2026,  8, 244007.81, 116482.35, 106412.41,     0, 182556.52, 0, null),
+  (2026,  9, 264880.40, 117176.23, 118857.42,     0, 199673.71, 0, null),
+  (2026, 10, 315264.72, 119325.50, 116114.33, 17493, 267332.91, 0, null)
 on conflict (year, month) do nothing;
