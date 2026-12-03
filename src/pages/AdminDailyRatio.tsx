@@ -1,8 +1,13 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { supabase } from "../lib/supabase";
 import type { WorkEntry } from "../lib/supabase";
 import { todayDubai } from "../lib/data";
 import { clientKey } from "../lib/progress";
 import { EXPENSE_PER_HOUR, LOW_RATIO } from "../lib/rate";
+import { FINANCE_FEATURES } from "../lib/features";
+import { loansFor, loanPeriod } from "../lib/finance";
+import type { Loan } from "../lib/finance";
+import type { RatioSheet } from "../lib/financeExport";
 
 /*
  * Daily Ratio Summary — one row per project (the entry's client name) with
@@ -12,6 +17,11 @@ import { EXPENSE_PER_HOUR, LOW_RATIO } from "../lib/rate";
  * the team leader is red when the ratio is under the 13/hr cost. Only finalized (priced) entries count: unpriced work has no
  * ratio yet. An entry's day is its End date (Start date if End is missing),
  * the same rule as the Finalized period filter. Opens on today every time.
+ *
+ * With FINANCE_FEATURES on there is a Day | Month switch: Month view hides the
+ * day filters and adds the company's loan EMIs for that month to the expenses
+ * (EMIs are monthly, so they only make sense against a whole month), and the
+ * sheet can be downloaded as PDF or Excel.
  */
 
 const MONTHS = [
@@ -39,6 +49,13 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
   const [lo, hi] = from && to && from > to ? [to, from] : [from, to];
+  const [mode, setMode] = useState<"day" | "month">("day");
+  const [loans, setLoans] = useState<Loan[]>([]);
+  const [busy, setBusy] = useState<"" | "pdf" | "xlsx">("");
+  useEffect(() => {
+    if (!FINANCE_FEATURES) return;
+    supabase.from("sunstar_loans").select("*").order("sort").then(({ data }) => setLoans((data as Loan[]) ?? []));
+  }, []);
 
   // Month / Year pickers just set the range to that whole month (or year).
   const [y0, m0] = [Number(lo.slice(0, 4)), Number(lo.slice(5, 7))];
@@ -76,10 +93,15 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
       .sort((a, b) => a.project.localeCompare(b.project, undefined, { sensitivity: "base", numeric: true }));
     const hours = list.reduce((s, p) => s + p.hours, 0);
     const amount = list.reduce((s, p) => s + p.amount, 0);
-    const expenses = hours * EXPENSE_PER_HOUR;
-    return { list, hours, amount, ratio: hours > 0 ? amount / hours : 0, expenses, achieve: amount - expenses };
+    const labour = hours * EXPENSE_PER_HOUR;
+    // Loan EMIs count only against a whole month (Month view).
+    const emis = FINANCE_FEATURES && mode === "month"
+      ? loansFor(loans, y0, m0).map((l) => ({ name: l.name, period: loanPeriod(l), emi: Number(l.emi) || 0 }))
+      : [];
+    const expenses = labour + emis.reduce((s, e) => s + e.emi, 0);
+    return { list, hours, amount, ratio: hours > 0 ? amount / hours : 0, labour, emis, expenses, achieve: amount - expenses };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [finalized, lo, hi]);
+  }, [finalized, lo, hi, mode, loans]);
 
   // Entries in these days that still wait for actuals or a price.
   const pending = useMemo(() => allRows.filter((r) => r.state !== "FINALIZED" && inRange(r)).length,
@@ -92,6 +114,27 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
     : wholeYear ? `${y0}`
     : `${dmy(lo)} – ${dmy(hi)}`;
 
+  const single = lo === hi;
+  function switchMode(next: "day" | "month") {
+    if (next === mode) return;
+    setMode(next);
+    if (next === "month") pickMonth(y0, m0);             // the month the current day sits in
+    else { setFrom(today); setTo(today); }
+  }
+  async function download(kind: "pdf" | "xlsx") {
+    setBusy(kind);
+    try {
+      const sheet: RatioSheet = {
+        label, single, rows: summary.list.map((p) => ({ project: p.project, hours: p.hours, amount: p.amount, ratio: p.ratio, leader: p.leader })),
+        hours: summary.hours, amount: summary.amount, ratio: summary.ratio, labour: summary.labour,
+        emis: summary.emis, expenses: summary.expenses, achieve: summary.achieve,
+        fileTag: single ? lo : wholeMonth ? lo.slice(0, 7) : `${lo}_to_${hi}`,
+      };
+      const x = await import("../lib/financeExport");
+      if (kind === "pdf") x.downloadRatioPdf(sheet); else x.downloadRatioXlsx(sheet);
+    } finally { setBusy(""); }
+  }
+
   const chip = (active: boolean) =>
     `text-xs font-semibold px-3 py-1.5 rounded-md transition ${active ? "bg-white shadow-sm text-brand-blueDark" : "text-slate-500 hover:text-brand-ink"}`;
   const cell = "border border-slate-300 px-3 py-2";
@@ -100,31 +143,67 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
     <div className="max-w-4xl mx-auto space-y-4">
       {/* Filters — today by default */}
       <div className="bg-white rounded-2xl shadow-sm px-4 py-3 flex flex-wrap items-center gap-3">
-        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-          <button type="button" className={chip(lo === today && hi === today)} onClick={() => { setFrom(today); setTo(today); }}>Today</button>
-          <button type="button" className={chip(lo === yesterday && hi === yesterday)} onClick={() => { setFrom(yesterday); setTo(yesterday); }}>Yesterday</button>
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-slate-500">
-          <input type="date" aria-label="From date" value={from} onChange={(e) => e.target.value && setFrom(e.target.value)}
-            className="border border-slate-200 rounded-lg px-2 py-1 text-sm text-brand-ink focus:outline-none focus:ring-2 focus:ring-brand-blue/40" />
-          to
-          <input type="date" aria-label="To date" value={to} onChange={(e) => e.target.value && setTo(e.target.value)}
-            className="border border-slate-200 rounded-lg px-2 py-1 text-sm text-brand-ink focus:outline-none focus:ring-2 focus:ring-brand-blue/40" />
-        </div>
-        <div className="flex items-center gap-1.5 ml-auto">
-          <select aria-label="Month" value={wholeMonth ? m0 : ""}
-            onChange={(e) => pickMonth(y0, e.target.value ? Number(e.target.value) : null)}
-            className="border border-slate-200 rounded-lg px-2 py-1 text-sm bg-white">
-            <option value="">{wholeYear ? "All months" : "Month…"}</option>
-            {MONTHS.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}
-          </select>
-          <select aria-label="Year" value={wholeMonth || wholeYear ? y0 : ""}
-            onChange={(e) => e.target.value && pickMonth(Number(e.target.value), wholeMonth ? m0 : null)}
-            className="border border-slate-200 rounded-lg px-2 py-1 text-sm bg-white">
-            {!(wholeMonth || wholeYear) && <option value="">Year…</option>}
-            {years.map((y) => <option key={y} value={y}>{y}</option>)}
-          </select>
-        </div>
+        {FINANCE_FEATURES && (
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="tablist" aria-label="View">
+            <button type="button" role="tab" aria-selected={mode === "day"} className={chip(mode === "day")} onClick={() => switchMode("day")}>Day</button>
+            <button type="button" role="tab" aria-selected={mode === "month"} className={chip(mode === "month")} onClick={() => switchMode("month")}>Month</button>
+          </div>
+        )}
+        {mode === "day" && (
+          <>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              <button type="button" className={chip(lo === today && hi === today)} onClick={() => { setFrom(today); setTo(today); }}>Today</button>
+              <button type="button" className={chip(lo === yesterday && hi === yesterday)} onClick={() => { setFrom(yesterday); setTo(yesterday); }}>Yesterday</button>
+            </div>
+            <div className="flex items-center gap-1.5 text-xs text-slate-500">
+              <input type="date" aria-label="From date" value={from} onChange={(e) => e.target.value && setFrom(e.target.value)}
+                className="border border-slate-200 rounded-lg px-2 py-1 text-sm text-brand-ink focus:outline-none focus:ring-2 focus:ring-brand-blue/40" />
+              to
+              <input type="date" aria-label="To date" value={to} onChange={(e) => e.target.value && setTo(e.target.value)}
+                className="border border-slate-200 rounded-lg px-2 py-1 text-sm text-brand-ink focus:outline-none focus:ring-2 focus:ring-brand-blue/40" />
+            </div>
+          </>
+        )}
+        {mode === "month" ? (
+          // Month view: a whole month only — this is where loan EMIs are added.
+          <div className="flex items-center gap-1.5">
+            <select aria-label="Month" value={m0} onChange={(e) => pickMonth(y0, Number(e.target.value))}
+              className="border border-brand-blue rounded-lg px-2 py-1 text-sm bg-white text-brand-blueDark font-semibold">
+              {MONTHS.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}
+            </select>
+            <select aria-label="Year" value={y0} onChange={(e) => pickMonth(Number(e.target.value), m0)}
+              className="border border-brand-blue rounded-lg px-2 py-1 text-sm bg-white text-brand-blueDark font-semibold">
+              {years.map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+        ) : !FINANCE_FEATURES && (
+          <div className="flex items-center gap-1.5 ml-auto">
+            <select aria-label="Month" value={wholeMonth ? m0 : ""}
+              onChange={(e) => pickMonth(y0, e.target.value ? Number(e.target.value) : null)}
+              className="border border-slate-200 rounded-lg px-2 py-1 text-sm bg-white">
+              <option value="">{wholeYear ? "All months" : "Month…"}</option>
+              {MONTHS.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}
+            </select>
+            <select aria-label="Year" value={wholeMonth || wholeYear ? y0 : ""}
+              onChange={(e) => e.target.value && pickMonth(Number(e.target.value), wholeMonth ? m0 : null)}
+              className="border border-slate-200 rounded-lg px-2 py-1 text-sm bg-white">
+              {!(wholeMonth || wholeYear) && <option value="">Year…</option>}
+              {years.map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+        )}
+        {FINANCE_FEATURES && (
+          <div className="flex items-center gap-2 ml-auto">
+            <button type="button" onClick={() => download("xlsx")} disabled={!!busy}
+              className="border border-green-600 text-green-700 hover:bg-green-600 hover:text-white font-semibold px-3 py-1.5 rounded-lg text-sm transition disabled:opacity-50">
+              {busy === "xlsx" ? "Preparing…" : "Excel"}
+            </button>
+            <button type="button" onClick={() => download("pdf")} disabled={!!busy}
+              className="border border-brand-blue text-brand-blueDark hover:bg-brand-blue hover:text-white font-semibold px-3 py-1.5 rounded-lg text-sm transition disabled:opacity-50">
+              {busy === "pdf" ? "Preparing…" : "PDF"}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Summary sheet */}
@@ -180,9 +259,7 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
               ["TOTAL HOURS", num(summary.hours), ""],
               ["RATIO", summary.hours > 0 ? money(summary.ratio) : "—", "text-brand-blueDark"],
               ["PER HOUR EXPENSES", money(EXPENSE_PER_HOUR), "text-xs"],
-              [lo === hi ? "PER DAY EXPENSES" : "TOTAL EXPENSES", money(summary.expenses), "text-xs"],
-              [lo === hi ? "PER DAY ACHIEVE" : "TOTAL ACHIEVE", money(summary.achieve),
-                `text-xs font-bold ${summary.achieve < 0 ? "text-red-600" : "text-emerald-700"}`],
+              ...(summary.emis.length ? [[`HOURS EXPENSES (hours × ${EXPENSE_PER_HOUR})`, money(summary.labour), "text-xs"] as const] : []),
             ] as const).map(([name, value, cls]) => (
               <tr key={name}>
                 <td colSpan={2} className={`${cell} text-right ${cls.includes("text-xs") ? "text-xs" : "font-semibold"}`}>{name}</td>
@@ -190,6 +267,29 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
                 <td className={cell} />
               </tr>
             ))}
+            {/* Loan EMIs paid in this month (Month view only) */}
+            {summary.emis.map((e, i) => (
+              <tr key={e.name} className="text-xs">
+                <td className={`${cell} text-center font-semibold`}>EMI-{i + 1}</td>
+                <td className={`${cell} uppercase`}>
+                  {e.name} <span className="text-slate-500 normal-case">· EMI {e.period}</span>
+                </td>
+                <td colSpan={2} className={`${cell} text-center tabular-nums font-semibold`}>{money(e.emi)}</td>
+                <td className={cell} />
+              </tr>
+            ))}
+            <tr>
+              <td colSpan={2} className={`${cell} text-right text-xs font-semibold`}>{single ? "PER DAY EXPENSES" : "TOTAL EXPENSES"}</td>
+              <td colSpan={2} className={`${cell} text-center tabular-nums font-semibold text-xs`}>{money(summary.expenses)}</td>
+              <td className={cell} />
+            </tr>
+            <tr>
+              <td colSpan={2} className={`${cell} text-right text-xs font-bold`}>{single ? "PER DAY ACHIEVE" : "TOTAL ACHIEVE"}</td>
+              <td colSpan={2} className={`${cell} text-center tabular-nums font-bold ${summary.emis.length ? "bg-yellow-200 text-base" : "text-xs"} ${summary.achieve < 0 ? "text-red-600" : "text-emerald-700"}`}>
+                {money(summary.achieve)}
+              </td>
+              <td className={cell} />
+            </tr>
           </tfoot>
         </table>
         {pending > 0 && (
