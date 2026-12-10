@@ -91,6 +91,14 @@ export function normLabel(s: string | null | undefined): string {
 
 export const isChinaRailway = (client: string) => /china\s*railway/i.test(client);
 
+/** A level however it was typed — "12", "LEVEL-7", "level 02", "L 3" — as
+ *  "LEVEL 07" (two digits, like the client's proforma). Other text is kept. */
+export function levelLabel(s: string | null | undefined): string {
+  const t = normLabel(s);
+  const m = t.match(/^(?:LEVEL|LVL|L)?\s*0*(\d{1,3})$/);
+  return m ? `LEVEL ${m[1].padStart(2, "0")}` : t;
+}
+
 const qtyIn = (r: WorkEntry, key: string) => Number((r as any)[key] ?? 0) || 0;
 const dateOf = (r: WorkEntry) => (r.end_date || r.start_date || "").toString().slice(0, 10);
 
@@ -140,9 +148,15 @@ export function buildProgressRows(opts: {
   countKey: string;
   saved: SavedItem[];
   defaultRate: number | null;
+  /** The whole job as ONE line with this description (China Railway GI). */
+  singleLine?: string;
 }): ProgressRow[] {
   const { rows, history, client, periodStart, countKey, saved, defaultRate } = opts;
-  const key = (r: WorkEntry) => `${normLabel(r.cluster) || "—"}|${normLabel(r.villa) || "—"}`;
+  const single = opts.singleLine?.trim();
+  // China Railway's rows are tower levels ("12" = "LEVEL 12"); for anyone
+  // else the villa number is kept as typed.
+  const itemOf = isChinaRailway(client) ? levelLabel : normLabel;
+  const key = (r: WorkEntry) => (single ? `|${single}` : `${normLabel(r.cluster) || "—"}|${itemOf(r.villa) || "—"}`);
 
   const present = new Map<string, number>();
   for (const r of rows) present.set(key(r), (present.get(key(r)) ?? 0) + qtyIn(r, countKey));
@@ -159,7 +173,13 @@ export function buildProgressRows(opts: {
     }
   }
 
-  const savedBy = new Map(saved.map((s) => [`${s.section}|${s.item}`, s]));
+  // Saved contract quantities / rates, matched however the level was written
+  // when they were saved ("12" and "LEVEL 12" are the same row).
+  const savedBy = new Map<string, SavedItem>();
+  for (const s of saved) {
+    const k = `${s.section}|${itemOf(s.item)}`;
+    if (!savedBy.has(k) || s.item === itemOf(s.item)) savedBy.set(k, s);
+  }
   return [...present.keys()]
     .map((k) => k.split("|") as [string, string])
     .sort((a, b) => byNatural(a[0], b[0]) || byNatural(a[1], b[1]))

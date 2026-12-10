@@ -3,8 +3,17 @@ import autoTable from "jspdf-autotable";
 import type { InvoiceDoc } from "./invoice";
 import { totals, fmtMoney, fmtQty, parseNum } from "./invoice";
 
-/** Images as data URLs (JPEG). */
-export type InvoiceImages = { logo?: string; stamp?: string };
+/** Images as data URLs: JPEG logo and stamp, plus a transparent PNG stamp
+ *  for laying over table lines. */
+export type InvoiceImages = { logo?: string; stamp?: string; stampPng?: string };
+
+/** Letterhead paper: the sheet already carries Sunstar's printed header and
+ *  footer, so nothing may be drawn there — no logo block, no footer strip —
+ *  and every page keeps these margins clear (measured from the owners'
+ *  printed invoices: header rule at ~38 mm, footer rule ~19 mm from the edge). */
+export type PrintOpts = { letterhead: boolean };
+export const LETTERHEAD_TOP = 44;
+export const LETTERHEAD_BOTTOM = 26;
 
 export const PAGE_W = 210;
 export const PAGE_H = 297;
@@ -36,15 +45,17 @@ export const money = (s: string) => {
   return n == null ? s : fmtMoney(n);
 };
 
-export function renderInvoicePdf(inv: InvoiceDoc, img: InvoiceImages): jsPDF {
+export function renderInvoicePdf(inv: InvoiceDoc, img: InvoiceImages, opts: PrintOpts = { letterhead: false }): jsPDF {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   doc.setProperties({ title: `Invoice ${inv.invoiceNo}`.trim(), author: inv.companyName });
   doc.setDrawColor(0);
   doc.setLineWidth(0.3);
   doc.setTextColor(0);
-  let y = M;
+  const top = opts.letterhead ? LETTERHEAD_TOP : M;
+  const bottom = opts.letterhead ? LETTERHEAD_BOTTOM : M;
+  let y = top;
 
-  y = drawCompanyHeader(doc, inv, img, y);
+  if (!opts.letterhead) y = drawCompanyHeader(doc, inv, img, y);
   y = drawPartyBlock(doc, {
     clientName: inv.clientName, clientAddress: inv.clientAddress, clientTrn: inv.clientTrn, title: inv.title,
     right: [
@@ -83,7 +94,7 @@ export function renderInvoicePdf(inv: InvoiceDoc, img: InvoiceImages): jsPDF {
   const label = { colSpan: 5, styles: { halign: "right" as const } };
   autoTable(doc, {
     startY: y,
-    margin: { left: M, right: M, top: M, bottom: M + 6 },
+    margin: { left: M, right: M, top, bottom: bottom + 6 },
     theme: "grid",
     head: [["S.NO", "DESCRIPTION", "QTY", "UNIT", "RATE (AED)", "AMOUNT (AED)"]],
     body: lines.map((l, i) => [String(i + 1), l.desc, fmtQty(l.qty), l.unit, money(l.rate), money(l.amount)]),
@@ -113,9 +124,9 @@ export function renderInvoicePdf(inv: InvoiceDoc, img: InvoiceImages): jsPDF {
   });
   y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
 
-  drawAccountAndRegards(doc, inv.bankLines, inv.regardsLines, img.stamp, y);
+  drawAccountAndRegards(doc, inv.bankLines, inv.regardsLines, img.stamp, y, top, bottom);
 
-  numberPages(doc);
+  numberPages(doc, bottom);
   return doc;
 }
 
@@ -180,16 +191,19 @@ export function drawPartyBlock(
 }
 
 /** Account details (with stamp) + regards, kept together on one page. */
-export function drawAccountAndRegards(doc: jsPDF, bankLines: string, regardsLines: string, stamp: string | undefined, y: number) {
+export function drawAccountAndRegards(
+  doc: jsPDF, bankLines: string, regardsLines: string, stamp: string | undefined, y: number,
+  top: number = M, bottom: number = M,
+) {
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
   const bank = wrap(doc, bankLines, W / 2 - 4);
   const regards = wrap(doc, regardsLines, W - 4);
   const bankH = Math.max(bank.length * 5.2 + 5, 36);
   const regH = Math.max(regards.length, 1) * 5.2 + 5;
-  if (y + 7 + bankH + regH > PAGE_H - M - 6) {
+  if (y + 7 + bankH + regH > PAGE_H - bottom - 6) {
     doc.addPage();
-    y = M;
+    y = top;
   }
   doc.setFillColor(...HEAD_FILL);
   doc.rect(M, y, W, 7, "FD");
@@ -204,7 +218,7 @@ export function drawAccountAndRegards(doc: jsPDF, bankLines: string, regardsLine
 }
 
 /** "Page n of N" footers when a document runs over one page. */
-export function numberPages(doc: jsPDF) {
+export function numberPages(doc: jsPDF, bottom: number = M) {
   const pages = doc.getNumberOfPages();
   if (pages <= 1) return;
   doc.setFont("helvetica", "normal");
@@ -212,7 +226,7 @@ export function numberPages(doc: jsPDF) {
   doc.setTextColor(120);
   for (let p = 1; p <= pages; p++) {
     doc.setPage(p);
-    doc.text(`Page ${p} of ${pages}`, PAGE_W / 2, PAGE_H - 7, { align: "center" });
+    doc.text(`Page ${p} of ${pages}`, PAGE_W / 2, PAGE_H - bottom + 7, { align: "center" });
   }
   doc.setTextColor(0);
 }

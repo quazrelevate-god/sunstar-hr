@@ -5,7 +5,7 @@ import type { ProformaDoc, ProgressRow, SummaryDoc } from "../lib/progress";
 import {
   rowCalc, proformaTotals, summaryTotals, amountInWords, fmtPct, fmtQtyNum, newProgressRow,
 } from "../lib/progress";
-import { EDIT, Field, MoneyField, Area, ClientNameField } from "./invoiceFields";
+import { EDIT, Field, MoneyField, Area, ClientNameField, LetterheadGap } from "./invoiceFields";
 
 /* Editable A4 previews for the two China Railway–style documents. They
  * mirror the PDFs in lib/progressPdf.ts; every text and number can be typed
@@ -16,13 +16,15 @@ const letter = (i: number) => String.fromCharCode(65 + (i % 26)) + (i >= 26 ? St
 
 /* ================================================================ PROFORMA */
 
-export function ProformaSheet({ doc, set, clients, onPickClient, logoUrl, stampUrl }: {
+export function ProformaSheet({ doc, set, clients, onPickClient, logoUrl, stampUrl, letterhead = false }: {
   doc: ProformaDoc;
   set: <K extends keyof ProformaDoc>(k: K, v: ProformaDoc[K]) => void;
   clients: BillingClient[];
   onPickClient: (c: BillingClient) => void;
   logoUrl: string;
   stampUrl: string;
+  /** Printing on letterhead paper: no company header on the PDF. */
+  letterhead?: boolean;
 }) {
   const t = proformaTotals(doc);
   const setRow = (id: string, field: keyof Omit<ProgressRow, "id">, v: string) =>
@@ -41,10 +43,10 @@ export function ProformaSheet({ doc, set, clients, onPickClient, logoUrl, stampU
 
   return (
     <div className="mx-auto bg-white shadow-lg w-[794px] max-w-full p-[30px] text-black text-[11px]" style={{ fontFamily: "Helvetica, Arial, sans-serif" }}>
-      <SheetHeader doc={doc} set={set} logoUrl={logoUrl} />
+      {letterhead ? <LetterheadGap where="header" /> : <SheetHeader doc={doc} set={set} logoUrl={logoUrl} />}
 
       {/* TO | TITLE | FROM */}
-      <div className="grid grid-cols-[64fr_54fr_64fr] border-x border-b border-black bg-[#E4DFEC] font-bold">
+      <div className={`grid grid-cols-[64fr_54fr_64fr] border-x border-b border-black bg-[#E4DFEC] font-bold ${letterhead ? "border-t" : ""}`}>
         <div className="p-2 border-r border-black space-y-0.5">
           <div>TO:</div>
           <ClientNameField value={doc.clientName} onChange={(v) => set("clientName", v)} clients={clients} onPick={onPickClient} />
@@ -99,7 +101,7 @@ export function ProformaSheet({ doc, set, clients, onPickClient, logoUrl, stampU
             const c = rowCalc(r);
             return (
               <Fragment key={r.id}>
-              {first && (
+              {first && r.section.trim() !== "" && (
                 <tr>
                   <td className={`${cell} text-center font-bold`}>{letter(si)}</td>
                   <td className={`${cell} font-bold bg-[#FFF2CC]`}>
@@ -115,7 +117,7 @@ export function ProformaSheet({ doc, set, clients, onPickClient, logoUrl, stampU
                     onClick={() => set("rows", doc.rows.filter((x) => x.id !== r.id))}
                     className="absolute inset-0 hidden group-hover:flex items-center justify-center text-red-600 font-bold text-base">×</button>
                 </td>
-                <td className={cell}><Field value={r.item} onChange={(v) => setRow(r.id, "item", v)} /></td>
+                <td className={cell}><Area value={r.item} onChange={(v) => setRow(r.id, "item", v)} /></td>
                 <td className={cell}><Field value={r.uom} onChange={(v) => setRow(r.id, "uom", v)} className="text-center" /></td>
                 <td className={cell}>
                   <input value={r.contractQty} onChange={(e) => setRow(r.id, "contractQty", e.target.value)} inputMode="decimal"
@@ -211,23 +213,27 @@ function AccountAndRegards({ bankLines, regardsLines, onBank, onRegards, stampUr
 
 /* ======================================================= SUMMARY TAX INVOICE */
 
-export function SummarySheet({ doc, set, proformaSubtotal, logoUrl, stampUrl }: {
+export function SummarySheet({ doc, set, proformaSubtotal, logoUrl, stampUrl, letterhead = false }: {
   doc: SummaryDoc;
   set: <K extends keyof SummaryDoc>(k: K, v: SummaryDoc[K]) => void;
   /** Shown as a hint so the admin can see what was proposed vs approved. */
   proformaSubtotal: number | null;
   logoUrl: string;
   stampUrl: string;
+  /** Printing on letterhead paper: no drawn header or footer strip on the PDF. */
+  letterhead?: boolean;
 }) {
   const t = summaryTotals(doc);
   const row = "border border-black px-2 py-1";
   const work = parseNum(doc.workDone);
   return (
     <div className="mx-auto bg-white shadow-lg w-[794px] max-w-full px-[56px] pt-[30px] pb-[20px] text-black text-[13px] flex flex-col min-h-[1060px]" style={{ fontFamily: "Helvetica, Arial, sans-serif" }}>
-      <div className="flex items-center justify-between border-b-2 border-black pb-3 -mx-[56px] px-[40px]">
-        <img src={logoUrl} alt="" className="w-[180px]" />
-        <div className="text-[25px] text-[#1F4E9C] tracking-wide">SUNSTAR TECHNICAL SERVICES L.L.C</div>
-      </div>
+      {letterhead ? <LetterheadGap where="header" className="-mx-[26px]" /> : (
+        <div className="flex items-center justify-between border-b-2 border-black pb-3 -mx-[56px] px-[40px]">
+          <img src={logoUrl} alt="" className="w-[180px]" />
+          <div className="text-[25px] text-[#1F4E9C] tracking-wide">SUNSTAR TECHNICAL SERVICES L.L.C</div>
+        </div>
+      )}
 
       <div className="text-center font-bold underline mt-6 mb-5">
         <Field value={doc.title} onChange={(v) => set("title", v)} className="text-center font-bold underline" />
@@ -297,9 +303,11 @@ export function SummarySheet({ doc, set, proformaSubtotal, logoUrl, stampUrl }: 
         <img src={stampUrl} alt="Company stamp" className="w-[170px]" />
       </div>
 
-      <div className="mt-auto -mx-[56px] border-t-2 border-black pt-2 text-center font-bold text-[14px]">
-        <Area value={doc.footerLines} onChange={(v) => set("footerLines", v)} className="text-center font-bold leading-[1.5]" />
-      </div>
+      {letterhead ? <LetterheadGap where="footer" className="mt-auto -mx-[26px]" /> : (
+        <div className="mt-auto -mx-[56px] border-t-2 border-black pt-2 text-center font-bold text-[14px]">
+          <Area value={doc.footerLines} onChange={(v) => set("footerLines", v)} className="text-center font-bold leading-[1.5]" />
+        </div>
+      )}
     </div>
   );
 }

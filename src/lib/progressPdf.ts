@@ -1,9 +1,9 @@
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { CellInput, RowInput } from "jspdf-autotable";
-import type { InvoiceImages } from "./invoicePdf";
+import type { InvoiceImages, PrintOpts } from "./invoicePdf";
 import {
-  M, W, PAGE_W, PAGE_H, HEAD_FILL, SOFT_FILL, wrap,
+  M, W, PAGE_W, PAGE_H, HEAD_FILL, SOFT_FILL, wrap, LETTERHEAD_TOP, LETTERHEAD_BOTTOM,
   drawCompanyHeader, drawPartyBlock, drawAccountAndRegards, numberPages,
 } from "./invoicePdf";
 import { fmtMoney, parseNum } from "./invoice";
@@ -17,14 +17,15 @@ const letter = (i: number) => String.fromCharCode(65 + (i % 26)) + (i >= 26 ? St
 
 /* ===================================================== PROFORMA INVOICE */
 
-export function renderProformaPdf(p: ProformaDoc, img: InvoiceImages): jsPDF {
+export function renderProformaPdf(p: ProformaDoc, img: InvoiceImages, opts: PrintOpts = { letterhead: false }): jsPDF {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   doc.setProperties({ title: `Proforma ${p.invoiceNo}`.trim(), author: p.companyName });
   doc.setTextColor(0);
 
   // Company header + parties + project + title, repeated on every page.
+  const bottom = opts.letterhead ? LETTERHEAD_BOTTOM : M;
   const drawHeader = () => {
-    let y = drawCompanyHeader(doc, p, img, M);
+    let y = opts.letterhead ? LETTERHEAD_TOP : drawCompanyHeader(doc, p, img, M);
     y = drawPartyBlock(doc, {
       clientName: p.clientName, clientAddress: p.clientAddress, clientTrn: p.clientTrn, title: p.title,
       right: [p.fromName, `INVOICE NO: ${p.invoiceNo}`, `INVOICE DATE: ${p.invoiceDate}`, `TRN: ${p.ourTrn}`],
@@ -49,7 +50,7 @@ export function renderProformaPdf(p: ProformaDoc, img: InvoiceImages): jsPDF {
   const body: RowInput[] = [];
   let section = "", sIdx = -1, n = 0;
   for (const r of p.rows) {
-    if (r.section !== section) {
+    if (r.section !== section && r.section.trim()) {
       section = r.section; sIdx++; n = 0;
       const label = [r.section, p.scope.trim()].filter(Boolean).join(" - ");
       body.push([
@@ -83,7 +84,7 @@ export function renderProformaPdf(p: ProformaDoc, img: InvoiceImages): jsPDF {
 
   autoTable(doc, {
     startY: top,
-    margin: { left: M, right: M, top, bottom: M + 6 },
+    margin: { left: M, right: M, top, bottom: bottom + 6 },
     theme: "grid",
     head,
     body,
@@ -118,31 +119,35 @@ export function renderProformaPdf(p: ProformaDoc, img: InvoiceImages): jsPDF {
   });
   const y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
 
-  drawAccountAndRegards(doc, p.bankLines, p.regardsLines, img.stamp, y);
-  numberPages(doc);
+  drawAccountAndRegards(doc, p.bankLines, p.regardsLines, img.stamp, y, top, bottom);
+  numberPages(doc, bottom);
   return doc;
 }
 
 /* ============================================= TAX INVOICE (summary page) */
 
-export function renderSummaryPdf(s: SummaryDoc, img: InvoiceImages): jsPDF {
+export function renderSummaryPdf(s: SummaryDoc, img: InvoiceImages, opts: PrintOpts = { letterhead: false }): jsPDF {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   doc.setProperties({ title: `Tax invoice ${s.invoiceNo}`.trim(), author: "Sunstar Technical Services LLC" });
   doc.setTextColor(0);
   const L = 20, R = PAGE_W - 20, CW = R - L;
   let y = 12;
 
-  // Letterhead: logo + company name, rule underneath.
-  if (img.logo) doc.addImage(img.logo, "JPEG", L - 6, y, 44, 15.4);
-  doc.setTextColor(...BLUE);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(17);
-  doc.text("SUNSTAR TECHNICAL SERVICES L.L.C", R, y + 13, { align: "right" });
-  doc.setTextColor(0);
-  y += 22;
-  doc.setLineWidth(0.5);
-  doc.line(0, y, PAGE_W, y);
-  y += 9;
+  if (opts.letterhead) {
+    y = LETTERHEAD_TOP + 4;       // the paper already carries the header
+  } else {
+    // Drawn letterhead: logo + company name, rule underneath.
+    if (img.logo) doc.addImage(img.logo, "JPEG", L - 6, y, 44, 15.4);
+    doc.setTextColor(...BLUE);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(17);
+    doc.text("SUNSTAR TECHNICAL SERVICES L.L.C", R, y + 13, { align: "right" });
+    doc.setTextColor(0);
+    y += 22;
+    doc.setLineWidth(0.5);
+    doc.line(0, y, PAGE_W, y);
+    y += 9;
+  }
 
   // Title
   doc.setFont("helvetica", "bold");
@@ -229,12 +234,14 @@ export function renderSummaryPdf(s: SummaryDoc, img: InvoiceImages): jsPDF {
   s.regardsLines.split("\n").forEach((t) => { doc.text(t, L, y); y += 5; });
   if (img.stamp) doc.addImage(img.stamp, "JPEG", L + 55, y - 12, 48, 28.6);
 
-  // Footer strip
-  const fy = PAGE_H - 22;
-  doc.setLineWidth(0.5);
-  doc.line(0, fy, PAGE_W, fy);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
-  s.footerLines.split("\n").forEach((t, i) => doc.text(t, PAGE_W / 2, fy + 7 + i * 6, { align: "center" }));
+  // Footer strip (pre-printed on letterhead paper)
+  if (!opts.letterhead) {
+    const fy = PAGE_H - 22;
+    doc.setLineWidth(0.5);
+    doc.line(0, fy, PAGE_W, fy);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    s.footerLines.split("\n").forEach((t, i) => doc.text(t, PAGE_W / 2, fy + 7 + i * 6, { align: "center" }));
+  }
   return doc;
 }

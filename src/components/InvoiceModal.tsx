@@ -11,13 +11,37 @@ import {
   pickCountField, proformaTotals, typicalRate, usedCountFields,
 } from "../lib/progress";
 import type { DocDefaults, ProformaDoc, SavedItem, SummaryDoc } from "../lib/progress";
+import {
+  FORMAT_LABELS, bareTrn, buildTableInvoice, invoiceMonth, isTableFormat, labelledTrn,
+  nextNoFor, phaseLabel, profileAfter, slabPhases, starterProfile, tableTotals,
+} from "../lib/invoiceFormats";
+import type { FormatId, Profile, ProfileSettings, TableFormat, TableInvoice } from "../lib/invoiceFormats";
 import logoUrl from "../assets/invoice-logo.jpg";
 import stampUrl from "../assets/invoice-stamp.jpg";
-import { EDIT, Field, MoneyField, Area, ClientNameField } from "./invoiceFields";
+import stampPngUrl from "../assets/invoice-stamp.png";
+import { EDIT, Field, MoneyField, Area, ClientNameField, LetterheadGap } from "./invoiceFields";
 import { ProformaSheet, SummarySheet } from "./ProgressSheets";
+import { TableSheet } from "./TableSheet";
 
 const TABLE = "sunstar_invoice_clients";
 const ITEMS = "sunstar_progress_items";
+const PROFILES = "sunstar_invoice_profiles";
+/** "0" = plain paper (draw the company header / footer); anything else = letterhead. */
+const LETTERHEAD_KEY = "sunstar-invoice-letterhead";
+
+/** Save the client's invoice profile(s): format, "To" block, numbering and
+ *  the settings learnt from this invoice — so next time it opens ready. */
+async function saveProfiles(list: Profile[]) {
+  if (!list.length) return;
+  const rows = list.map((p) => ({
+    client_key: p.client_key, client_label: p.client_label, format: p.format,
+    bill_name: p.bill_name, bill_address: p.bill_address, bill_trn: p.bill_trn, project: p.project,
+    last_invoice_no: p.last_invoice_no, retention: Math.min(100, Math.max(0, Number(p.retention) || 0)),
+    invoice_group: p.invoice_group, settings: p.settings,
+  }));
+  const { error } = await supabase.from(PROFILES).upsert(rows, { onConflict: "client_key" });
+  if (error) throw error;
+}
 
 async function toDataUrl(url: string): Promise<string> {
   const blob = await (await fetch(url)).blob();
@@ -81,12 +105,14 @@ export type InvoiceScope = {
   invoicePeriod?: string;
 };
 
-type DocType = "standard" | "proforma" | "summary";
-const DOC_TYPES: { key: DocType; label: string; hint: string }[] = [
-  { key: "standard", label: "Invoice", hint: "Standard tax invoice with material lines" },
+/** What is on screen: the client's table format, the standard invoice, or
+ *  one of the two progress documents (proforma → summary tax invoice). */
+type DocType = "standard" | "proforma" | "summary" | "table";
+const PROGRESS_TABS: { key: DocType; label: string; hint: string }[] = [
   { key: "proforma", label: "Proforma", hint: "Progress per tower / level — submit for approval first" },
   { key: "summary", label: "Tax invoice (summary)", hint: "One-page tax invoice raised after the proforma is approved" },
 ];
+const FORMAT_ORDER: FormatId[] = ["itemised", "slab", "lights", "hours", "proforma", "standard"];
 
 export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash }: {
   rows: WorkEntry[];
@@ -113,11 +139,20 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
   const [entryClient, setEntryClient] = useState(entryClients[0] ?? "");
   const [clients, setClients] = useState<BillingClient[]>([]);
   const [saved, setSaved] = useState<SavedItem[]>([]);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [docType, setDocType] = useState<DocType>(isChinaRailway(entryClients[0] ?? "") ? "proforma" : "standard");
+  const [format, setFormat] = useState<FormatId>("standard");
+  const [settings, setSettings] = useState<ProfileSettings>({});
+  const [phase, setPhase] = useState("");
+  const [together, setTogether] = useState(true);
+  const [letterhead, setLetterhead] = useState(() => {
+    try { return localStorage.getItem(LETTERHEAD_KEY) !== "0"; } catch { return true; }
+  });
   const [inv, setInv] = useState<InvoiceDoc | null>(null);
   const [proforma, setProforma] = useState<ProformaDoc | null>(null);
   const [summary, setSummary] = useState<SummaryDoc | null>(null);
+  const [table, setTable] = useState<TableInvoice | null>(null);
   const [countKey, setCountKey] = useState("");
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -126,23 +161,40 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
     Promise.all([
       supabase.from(TABLE).select("*").order("name"),
       supabase.from(ITEMS).select("section,item,uom,contract_qty,rate").eq("client_label", clientKey(entryClient)),
-    ]).then(([c, it]) => {
+      supabase.from(PROFILES).select("*"),
+    ]).then(([c, it, pr]) => {
       if (c.error) flash("Couldn't load saved clients — you can still type them in", "error");
       if (it.error) flash("Couldn't load saved contract quantities — you can still type them in", "error");
+      if (pr.error) flash("Couldn't load the saved invoice formats — pick the format by hand", "error");
       setClients((c.data as BillingClient[]) ?? []);
       setSaved((it.data as SavedItem[]) ?? []);
+      setProfiles(((pr.data as Profile[]) ?? []).map((p) => ({ ...p, retention: Number(p.retention) || 0, settings: p.settings ?? {} })));
       setLoaded(true);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entryClient]);
 
-  const clientRows = useMemo(
-    () => rows.filter((r) => clientKey((r.client ?? "").toString().trim() || "No client") === clientKey(entryClient)),
-    [rows, entryClient],
-  );
+  const labelOf = (r: WorkEntry) => (r.client ?? "").toString().trim() || "No client";
+  const profileMap = useMemo(() => new Map(profiles.map((p) => [p.client_key, p])), [profiles]);
+  /** The saved invoice profile of the chosen work-entry client, if any. */
+  const profile = profileMap.get(clientKey(entryClient));
+  // Client names that share one invoice (Meptron bills its sites together).
+  const groupLabels = useMemo(() => {
+    const g = profile?.invoice_group;
+    if (!g) return [entryClient];
+    const list = entryClients.filter((c) => profileMap.get(clientKey(c))?.invoice_group === g);
+    return list.length ? list : [entryClient];
+  }, [profile, entryClients, profileMap, entryClient]);
+  const canGroup = groupLabels.length > 1;
+  const grouped = canGroup && together;
+
+  const clientRows = useMemo(() => {
+    const keys = new Set((grouped ? groupLabels : [entryClient]).map(clientKey));
+    return rows.filter((r) => keys.has(clientKey(labelOf(r))));
+  }, [rows, entryClient, grouped, groupLabels]);
   const basis = [
     `${clientRows.length} entr${clientRows.length === 1 ? "y" : "ies"}`,
-    entryClient,
+    grouped ? `${groupLabels.length} sites together` : entryClient,
     scope?.period || "All dates",
     scope?.view ? `view “${scope.view}”` : "",
     scope?.conditions ? `${scope.conditions} condition${scope.conditions === 1 ? "" : "s"}` : "",
@@ -151,36 +203,95 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
 
   const billing = matchBillingClient(entryClient, clients);
   const countOptions = useMemo(() => usedCountFields(clientRows), [clientRows]);
+  /** The saved profile, or a starting one for a client that has none yet. */
+  const seed = useMemo(
+    () => profile ?? starterProfile(entryClient, clientRows, profiles),
+    [profile, entryClient, clientRows, profiles],
+  );
+  /** "To" block and numbering: the client's profile first, else the saved billing client. */
+  const party = {
+    name: seed.bill_name || billing?.name || "",
+    address: seed.bill_name ? seed.bill_address : (billing?.address ?? ""),
+    trn: seed.bill_name ? bareTrn(seed.bill_trn) : (billing?.trn ?? ""),
+    project: seed.project || billing?.last_project || "",
+    lastInvoiceNo: seed.last_invoice_no || billing?.last_invoice_no || "",
+  };
 
-  function makeProforma(key: string): ProformaDoc {
-    const progressRows = buildProgressRows({
+  function makeProforma(key: string, s: ProfileSettings = settings): ProformaDoc {
+    const single = s.singleLine?.trim();
+    let progressRows = buildProgressRows({
       rows: clientRows, history, client: entryClient, periodStart, countKey: key, saved,
-      defaultRate: typicalRate(clientRows, key),
+      defaultRate: typicalRate(clientRows, key), singleLine: single,
     });
+    // One-line jobs keep their unit, contract quantity and rate on the profile.
+    if (single) {
+      progressRows = progressRows.map((r) => ({
+        ...r,
+        uom: s.uom || r.uom,
+        contractQty: s.contractQty != null ? String(s.contractQty) : r.contractQty,
+        rate: s.rate != null ? String(s.rate) : r.rate,
+      }));
+    }
     const desc = clientRows.map((r) => (r.description ?? "").toString().trim()).find(Boolean) ?? "";
+    const dd = billing?.doc_defaults ?? {};
     return buildProforma({
       rows: progressRows,
-      billing: billing && {
-        name: billing.name, address: billing.address, trn: billing.trn, last_project: billing.last_project,
-        last_proforma_no: billing.last_proforma_no ?? "", doc_defaults: billing.doc_defaults ?? {},
-      },
-      entryClient, defaultScope: desc, nextNo: nextInvoiceNo,
+      billing: (party.name || billing) ? {
+        name: party.name || entryClient, address: party.address, trn: party.trn, last_project: party.project,
+        last_proforma_no: (profile ? s.lastProformaNo : undefined) ?? billing?.last_proforma_no ?? "",
+        doc_defaults: {
+          ...dd,
+          ...(single ? { scope: "" } : s.scope ? { scope: s.scope } : {}),
+          ...(profile ? { retention: String(profile.retention) } : {}),
+        },
+      } : undefined,
+      entryClient, defaultScope: single ? "" : desc, nextNo: nextInvoiceNo,
     });
+  }
+
+  function makeTable(fmt: TableFormat, s: ProfileSettings, ph: string): { doc: TableInvoice; phase: string } {
+    const base: Profile = { ...seed, format: fmt, settings: s };
+    const phases = fmt === "slab" && s.split ? slabPhases(clientRows) : [];
+    const p = phases.includes(ph) ? ph : (phases[0] ?? "");
+    return { doc: buildTableInvoice({ format: fmt, rows: clientRows, profile: base, profiles: profileMap, phase: p || null }), phase: p };
   }
 
   // (Re)build every document whenever the chosen work-entry client changes.
   useEffect(() => {
     if (!loaded) return;
+    const fmt = seed.format;
+    const s = seed.settings;
+    setFormat(fmt);
+    setSettings(s);
+
     const built = buildInvoice(clientRows, entryClient, billing);
+    if (seed.bill_name) {
+      built.clientName = party.name;
+      built.clientAddress = party.address;
+      built.clientTrn = party.trn;
+      built.project = party.project;
+    }
+    if (profile?.last_invoice_no) built.invoiceNo = nextNoFor(profile.last_invoice_no, s.monthInNo, invoiceMonth(clientRows));
     if (scope?.invoicePeriod) built.period = scope.invoicePeriod;
     setInv(built);
+
     const key = pickCountField(clientRows);
     setCountKey(key);
-    setProforma(makeProforma(key));
+    setProforma(makeProforma(key, s));
     setSummary(null);
+
+    if (isTableFormat(fmt)) {
+      const t = makeTable(fmt, s, "");
+      setTable(t.doc);
+      setPhase(t.phase);
+    } else {
+      setTable(null);
+      setPhase("");
+    }
+    setDocType(isTableFormat(fmt) ? "table" : fmt);
     setDirty(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, entryClient]);
+  }, [loaded, entryClient, grouped]);
 
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
@@ -214,17 +325,57 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
     setSummary((d) => (d ? { ...d, [k]: v } : d));
     setDirty(true);
   };
+  const setT = <K extends keyof TableInvoice>(k: K, v: TableInvoice[K]) => {
+    setTable((d) => (d ? { ...d, [k]: v } : d));
+    setDirty(true);
+  };
 
   function switchType(next: DocType) {
     // The summary is built from the proforma the first time it's opened, so
     // it carries the same client, project, scope and sub total.
     if (next === "summary" && !summary && proforma) {
+      const dd = billing?.doc_defaults ?? {};
       setSummary(buildSummary(proforma, {
-        billing: billing && { last_invoice_no: billing.last_invoice_no, doc_defaults: billing.doc_defaults ?? {} },
+        billing: (profile || billing) && {
+          last_invoice_no: party.lastInvoiceNo,
+          doc_defaults: { ...dd, ...(settings.subject ? { subject: settings.subject } : {}), ...(settings.reference ? { reference: settings.reference } : {}) },
+        },
         nextNo: nextInvoiceNo,
       }));
     }
     setDocType(next);
+  }
+
+  /** Rebuild the table invoice (format, row options or phase changed). */
+  function rebuildTable(fmt: TableFormat, s: ProfileSettings, ph: string, what: string): boolean {
+    if (dirty && !confirm(`Changing the ${what} rebuilds the invoice and drops your edits. Continue?`)) return false;
+    const t = makeTable(fmt, s, ph);
+    setTable(t.doc);
+    setPhase(t.phase);
+    setDirty(false);
+    return true;
+  }
+
+  function changeFormat(next: FormatId) {
+    if (next === format) return;
+    if (isTableFormat(next)) {
+      if (!rebuildTable(next, settings, phase, "format")) return;
+      setDocType("table");
+    } else {
+      setDocType(next);
+    }
+    setFormat(next);
+  }
+
+  function changeSettings(patch: Partial<ProfileSettings>) {
+    if (!isTableFormat(format)) return;
+    const s = { ...settings, ...patch };
+    if (rebuildTable(format, s, phase, "layout")) setSettings(s);
+  }
+
+  function toggleLetterhead(on: boolean) {
+    setLetterhead(on);
+    try { localStorage.setItem(LETTERHEAD_KEY, on ? "1" : "0"); } catch { /* private mode */ }
   }
 
   function changeCountField(key: string) {
@@ -255,26 +406,80 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
   }
 
   async function download() {
-    const name = docType === "standard" ? inv?.clientName : docType === "proforma" ? proforma?.clientName : summary?.toName;
+    const name = docType === "table" ? table?.clientName : docType === "standard" ? inv?.clientName
+      : docType === "proforma" ? proforma?.clientName : summary?.toName;
     if (!name?.trim()) return flash("Add the client name before downloading", "error");
     setBusy(true);
     try {
-      const [logo, stamp] = await Promise.all([toDataUrl(logoUrl), toDataUrl(stampUrl)]);
-      if (docType === "standard" && inv) {
+      const [logo, stamp, stampPng] = await Promise.all([toDataUrl(logoUrl), toDataUrl(stampUrl), toDataUrl(stampPngUrl)]);
+      const print = { letterhead };
+      if (docType === "table" && table) {
+        const { renderTablePdf } = await import("../lib/tablePdf");
+        renderTablePdf(table, { logo, stamp, stampPng }, print).save(`${fileName("Invoice", table.invoiceNo, table.clientName, table.invoiceDate)}.pdf`);
+      } else if (docType === "standard" && inv) {
         const { renderInvoicePdf } = await import("../lib/invoicePdf");
-        renderInvoicePdf(inv, { logo, stamp }).save(`${fileName("Invoice", inv.invoiceNo, inv.clientName, inv.invoiceDate)}.pdf`);
+        renderInvoicePdf(inv, { logo, stamp }, print).save(`${fileName("Invoice", inv.invoiceNo, inv.clientName, inv.invoiceDate)}.pdf`);
       } else if (docType === "proforma" && proforma) {
         const { renderProformaPdf } = await import("../lib/progressPdf");
-        renderProformaPdf(proforma, { logo, stamp }).save(`${fileName("Proforma", proforma.invoiceNo, proforma.clientName, proforma.invoiceDate)}.pdf`);
+        renderProformaPdf(proforma, { logo, stamp }, print).save(`${fileName("Proforma", proforma.invoiceNo, proforma.clientName, proforma.invoiceDate)}.pdf`);
       } else if (docType === "summary" && summary) {
         const { renderSummaryPdf } = await import("../lib/progressPdf");
-        renderSummaryPdf(summary, { logo, stamp }).save(`${fileName("TaxInvoice", summary.invoiceNo, summary.toName, summary.invoiceDate)}.pdf`);
+        renderSummaryPdf(summary, { logo, stamp }, print).save(`${fileName("TaxInvoice", summary.invoiceNo, summary.toName, summary.invoiceDate)}.pdf`);
       }
     } catch (e: any) {
       setBusy(false);
       return flash(`Couldn't create the PDF: ${e?.message ?? e}`, "error");
     }
     try {
+      // The profile this client's next invoice opens with.
+      const base: Profile = { ...seed, format, settings };
+      let next: Profile[] = [];
+      if (docType === "table" && table) {
+        const mine = profileAfter(base, table, phase || null);
+        // Sites invoiced together share the number, "To" block and project.
+        const others = grouped
+          ? groupLabels.map((l) => profileMap.get(clientKey(l))).filter((p): p is Profile => !!p && p.client_key !== mine.client_key)
+            .map((p) => ({
+              ...p, format: mine.format, bill_name: mine.bill_name, bill_address: mine.bill_address, bill_trn: mine.bill_trn,
+              project: mine.project, last_invoice_no: mine.last_invoice_no,
+              settings: { ...p.settings, po: mine.settings.po, ourTrn: mine.settings.ourTrn },
+            }))
+          : [];
+        next = [mine, ...others];
+      } else if (docType === "standard" && inv) {
+        next = [{
+          ...base, bill_name: inv.clientName.trim(), bill_address: inv.clientAddress.trim(),
+          bill_trn: labelledTrn(inv.clientTrn, base.bill_trn), project: inv.project.trim() || base.project,
+          last_invoice_no: inv.invoiceNo.trim() || base.last_invoice_no,
+        }];
+      } else if (docType === "proforma" && proforma) {
+        const one = settings.singleLine?.trim() ? proforma.rows[0] : undefined;
+        next = [{
+          ...base, bill_name: proforma.clientName.trim(), bill_address: proforma.clientAddress.trim(),
+          bill_trn: labelledTrn(proforma.clientTrn, base.bill_trn), project: proforma.project.trim() || base.project,
+          retention: parseNum(proforma.retentionRate) ?? base.retention,
+          settings: {
+            ...settings,
+            lastProformaNo: proforma.invoiceNo.trim() || settings.lastProformaNo,
+            ...(one
+              ? { singleLine: one.item.trim() || settings.singleLine, uom: one.uom.trim() || settings.uom,
+                  contractQty: parseNum(one.contractQty) ?? settings.contractQty, rate: parseNum(one.rate) ?? settings.rate }
+              : { scope: proforma.scope.trim() || settings.scope }),
+          },
+        }];
+      } else if (docType === "summary" && summary) {
+        next = [{
+          ...base, last_invoice_no: summary.invoiceNo.trim() || base.last_invoice_no,
+          settings: { ...settings, subject: summary.subject.trim() || settings.subject, reference: summary.reference.trim() || settings.reference },
+        }];
+      }
+      await saveProfiles(next);
+      if (next.length) {
+        const byKey = new Map(next.map((p) => [p.client_key, p]));
+        setProfiles((list) => [...list.filter((p) => !byKey.has(p.client_key)), ...next]);
+        setSettings(next[0].settings);
+      }
+
       if (docType === "standard" && inv) {
         await rememberClient({
           name: inv.clientName, address: inv.clientAddress, trn: inv.clientTrn,
@@ -313,6 +518,14 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
   const t = inv ? totals(inv) : null;
   const cell = "border border-black px-2 py-1.5 align-middle";
   const countLabel = (key: string) => COUNT_FIELDS.find((f) => f.key === key)?.label ?? "—";
+  const phases = format === "slab" && settings.split ? slabPhases(clientRows) : [];
+  // What the listed entries add up to, next to what the invoice bills.
+  const entriesTotal = useMemo(() => {
+    const list = phase ? clientRows.filter((r) => phaseLabel(r.cluster) === phase) : clientRows;
+    return Math.round(list.reduce((sum, r) => sum + (Number(r.total_price ?? 0) || 0), 0) * 100) / 100;
+  }, [clientRows, phase]);
+  const tableSub = docType === "table" && table ? tableTotals(table).subtotal : null;
+  const pick = "border border-slate-300 rounded-lg px-2 py-1 text-sm bg-white";
 
   return (
     <div className="fixed inset-0 z-40 bg-black/50 flex items-stretch justify-center p-3 md:p-6" onClick={requestClose}>
@@ -326,7 +539,7 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
               Based on: {basis}
             </div>
           </div>
-          {entryClients.length > 1 && (
+          {entryClients.length > 1 && !grouped && (
             <label className="flex items-center gap-2 text-xs text-slate-600">
               For
               <select value={entryClient}
@@ -340,6 +553,16 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
               </select>
             </label>
           )}
+          {canGroup && (
+            <label className="flex items-center gap-1.5 text-xs text-slate-700 font-semibold" title="These client names are billed on one invoice, one line per site">
+              <input type="checkbox" checked={together}
+                onChange={(e) => {
+                  if (dirty && !confirm("This rebuilds the invoice and drops your edits. Continue?")) return;
+                  setTogether(e.target.checked);
+                }} />
+              All {groupLabels.length} sites on one invoice
+            </label>
+          )}
           <div className="ml-auto flex gap-2">
             <button onClick={requestClose} className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm">Cancel</button>
             <button onClick={download} disabled={!inv || busy}
@@ -347,18 +570,74 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
               {busy ? "Preparing…" : "Download PDF"}
             </button>
           </div>
-          {/* Document type + (proforma) quantity source */}
-          <div className="w-full flex flex-wrap items-center gap-3">
-            <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-0.5" role="tablist" aria-label="Document type">
-              {DOC_TYPES.map((d) => (
-                <button key={d.key} type="button" role="tab" aria-selected={docType === d.key} title={d.hint}
-                  onClick={() => switchType(d.key)}
-                  className={`text-xs font-semibold px-3 py-1.5 rounded-full transition ${
-                    docType === d.key ? "bg-brand-ink text-white shadow-sm" : "text-slate-600 hover:text-brand-ink"}`}>
-                  {d.label}
-                </button>
-              ))}
-            </div>
+          {/* Format for this client + its options */}
+          <div className="w-full flex flex-wrap items-center gap-x-3 gap-y-2">
+            <label className="flex items-center gap-2 text-xs text-slate-600"
+              title="Each client's format is remembered — it opens on the one used last time">
+              Format
+              <select value={format} onChange={(e) => changeFormat(e.target.value as FormatId)} aria-label="Invoice format"
+                className={`${pick} font-semibold text-brand-ink max-w-[250px]`}>
+                {FORMAT_ORDER.map((f) => <option key={f} value={f}>{FORMAT_LABELS[f]}</option>)}
+              </select>
+            </label>
+            {loaded && (
+              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${profile ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                {profile ? "Saved format for this client" : "New client — format guessed, saved when you download"}
+              </span>
+            )}
+            {format === "proforma" && (
+              <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-0.5" role="tablist" aria-label="Document type">
+                {PROGRESS_TABS.map((d) => (
+                  <button key={d.key} type="button" role="tab" aria-selected={docType === d.key} title={d.hint}
+                    onClick={() => switchType(d.key)}
+                    className={`text-xs font-semibold px-3 py-1.5 rounded-full transition ${
+                      docType === d.key ? "bg-brand-ink text-white shadow-sm" : "text-slate-600 hover:text-brand-ink"}`}>
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {docType === "table" && format === "itemised" && (
+              <>
+                <label className="flex items-center gap-1.5 text-xs text-slate-600">One row per
+                  <select value={settings.rowBy ?? "villa"} onChange={(e) => changeSettings({ rowBy: e.target.value as "plot" | "villa" })} className={pick}>
+                    <option value="plot">plot (villas listed)</option>
+                    <option value="villa">villa</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-slate-600">Qty
+                  <select value={settings.qtyFrom ?? "count"} onChange={(e) => changeSettings({ qtyFrom: e.target.value as "villas" | "count" })} className={pick}>
+                    <option value="villas">number of villas</option>
+                    <option value="count">points counted</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                  <input type="checkbox" checked={!!settings.floorCol} onChange={(e) => changeSettings({ floorCol: e.target.checked })} />
+                  Floor column
+                </label>
+              </>
+            )}
+            {docType === "table" && format === "slab" && (
+              <>
+                <label className="flex items-center gap-1.5 text-xs text-slate-600">Columns
+                  <select value={settings.cols ?? "size_phase"} onChange={(e) => changeSettings({ cols: e.target.value as "size_phase" | "zone" })} className={pick}>
+                    <option value="size_phase">Size + Phase</option>
+                    <option value="zone">Zone</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                  <input type="checkbox" checked={!!settings.split} onChange={(e) => changeSettings({ split: e.target.checked })} />
+                  One invoice per phase
+                </label>
+                {phases.length > 0 && (
+                  <label className="flex items-center gap-1.5 text-xs text-slate-700 font-semibold">Phase
+                    <select value={phase} onChange={(e) => rebuildTable("slab", settings, e.target.value, "phase")} className={pick}>
+                      {phases.map((p) => <option key={p} value={p}>{p}</option>)}
+                    </select>
+                  </label>
+                )}
+              </>
+            )}
             {docType === "proforma" && (
               <label className="flex items-center gap-2 text-xs text-slate-600">
                 Quantity from
@@ -379,6 +658,17 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
                 Raise after the proforma is approved — type the approved amount in “Total Amount of Work Done”.
               </span>
             )}
+            <label className="flex items-center gap-1.5 text-xs text-slate-700 font-semibold ml-auto"
+              title="On: nothing is printed in the header and footer areas, so the PDF fits your pre-printed letterhead. Off: the PDF draws the Sunstar header itself, for plain paper.">
+              <input type="checkbox" checked={letterhead} onChange={(e) => toggleLetterhead(e.target.checked)} />
+              Letterhead paper <span className="font-normal text-slate-500">(no header / footer)</span>
+            </label>
+            {tableSub != null && Math.abs(tableSub - entriesTotal) >= 0.01 && (
+              <span className="w-full text-[11px] text-amber-700"
+                title="The invoice no longer adds up to the prices on the listed entries — from your edits, rows removed, or light quantities × rate differing from the entry prices.">
+                Entries in the list total AED {fmtMoney(entriesTotal)} · this invoice's sub total is AED {fmtMoney(tableSub)}
+              </span>
+            )}
           </div>
         </div>
 
@@ -386,25 +676,29 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
         <div className="flex-1 overflow-auto p-4 md:p-6">
           {!inv || !t ? (
             <div className="text-center text-slate-500 py-20">Preparing invoice…</div>
+          ) : docType === "table" && table ? (
+            <TableSheet doc={table} set={setT} letterhead={letterhead} logoUrl={logoUrl} stampUrl={stampPngUrl} />
           ) : docType === "proforma" && proforma ? (
-            <ProformaSheet doc={proforma} set={setP} clients={clients} onPickClient={pickClient} logoUrl={logoUrl} stampUrl={stampUrl} />
+            <ProformaSheet doc={proforma} set={setP} clients={clients} onPickClient={pickClient} logoUrl={logoUrl} stampUrl={stampUrl} letterhead={letterhead} />
           ) : docType === "summary" && summary ? (
-            <SummarySheet doc={summary} set={setS} logoUrl={logoUrl} stampUrl={stampUrl}
+            <SummarySheet doc={summary} set={setS} logoUrl={logoUrl} stampUrl={stampUrl} letterhead={letterhead}
               proformaSubtotal={proforma ? proformaTotals(proforma).subtotal : null} />
           ) : (
             <div className="mx-auto bg-white shadow-lg w-[794px] max-w-full p-[34px] text-black text-[12px]" style={{ fontFamily: "Helvetica, Arial, sans-serif" }}>
-              {/* Header */}
-              <div className="border border-black flex items-center gap-4 px-3 py-3">
-                <img src={logoUrl} alt="" className="w-[166px] shrink-0" />
-                <div className="flex-1 text-center text-[#7030A0] italic">
-                  <Field value={inv.companyName} onChange={(v) => set("companyName", v)} className="text-center text-[21px] font-bold" />
-                  <Field value={inv.companyAddress} onChange={(v) => set("companyAddress", v)} className="text-center text-[13px]" />
-                  <Field value={inv.companyContact} onChange={(v) => set("companyContact", v)} className="text-center text-[11px]" />
+              {/* Header (left off on letterhead paper) */}
+              {letterhead ? <LetterheadGap where="header" /> : (
+                <div className="border border-black flex items-center gap-4 px-3 py-3">
+                  <img src={logoUrl} alt="" className="w-[166px] shrink-0" />
+                  <div className="flex-1 text-center text-[#7030A0] italic">
+                    <Field value={inv.companyName} onChange={(v) => set("companyName", v)} className="text-center text-[21px] font-bold" />
+                    <Field value={inv.companyAddress} onChange={(v) => set("companyAddress", v)} className="text-center text-[13px]" />
+                    <Field value={inv.companyContact} onChange={(v) => set("companyContact", v)} className="text-center text-[11px]" />
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* TO | TITLE | FROM */}
-              <div className="grid grid-cols-[64fr_54fr_64fr] border-x border-b border-black bg-[#E4DFEC] font-bold">
+              <div className={`grid grid-cols-[64fr_54fr_64fr] border-x border-b border-black bg-[#E4DFEC] font-bold ${letterhead ? "border-t" : ""}`}>
                 <div className="p-2 border-r border-black space-y-0.5">
                   <div>TO:</div>
                   <ClientNameField value={inv.clientName} onChange={(v) => set("clientName", v)} clients={clients} onPick={pickClient} />
@@ -497,6 +791,7 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
               <div className="border-x border-b border-black p-2 font-bold">
                 <Area value={inv.regardsLines} onChange={(v) => set("regardsLines", v)} className="leading-[1.65]" />
               </div>
+              {letterhead && <LetterheadGap where="footer" />}
             </div>
           )}
         </div>

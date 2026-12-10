@@ -155,6 +155,15 @@ export default function AdminFinalized({ finalized, allRows }: { finalized: Work
   const [page, setPage] = useState(0);
   const [toast, setToast] = useState<{ msg: string; kind: ToastKind } | null>(null);
   const [invoiceOpen, setInvoiceOpen] = useState(false);
+  // Client names billed together on one invoice: client key → group name.
+  const [invoiceGroups, setInvoiceGroups] = useState<Map<string, string>>(new Map());
+  useEffect(() => {
+    if (!INVOICING_ENABLED) return;
+    supabase.from("sunstar_invoice_profiles").select("client_key,invoice_group").not("invoice_group", "is", null)
+      .then(({ data }) => setInvoiceGroups(new Map(
+        ((data as { client_key: string; invoice_group: string }[] | null) ?? []).map((p) => [p.client_key, p.invoice_group]),
+      )));
+  }, []);
 
   // Row-level actions on the finalized entries table
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -478,12 +487,16 @@ export default function AdminFinalized({ finalized, allRows }: { finalized: Work
     [rows, searchMatch],
   );
   // An invoice is for one client: the button only works when the list holds
-  // exactly one (same name however it's spaced or cased).
-  const invoiceClientCount = useMemo(
-    () => new Set(invoiceRows.map((r) => clientKey(r.client))).size,
+  // exactly one (same name however it's spaced or cased) — or several names
+  // that are billed together on one invoice (Meptron's sites).
+  const invoiceClientKeys = useMemo(
+    () => [...new Set(invoiceRows.map((r) => clientKey(r.client)))],
     [invoiceRows],
   );
-  const invoiceReady = invoiceRows.length > 0 && invoiceClientCount === 1;
+  const invoiceClientCount = invoiceClientKeys.length;
+  const invoiceGroup = invoiceClientCount > 1 ? invoiceGroups.get(invoiceClientKeys[0]) : undefined;
+  const invoiceTogether = !!invoiceGroup && invoiceClientKeys.every((k) => invoiceGroups.get(k) === invoiceGroup);
+  const invoiceReady = invoiceRows.length > 0 && (invoiceClientCount === 1 || invoiceTogether);
 
   // Pagination
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -1000,7 +1013,9 @@ export default function AdminFinalized({ finalized, allRows }: { finalized: Work
                   <span
                     className="inline-flex"
                     title={invoiceReady
-                      ? "Preview, edit and download an invoice for the entries in this list"
+                      ? invoiceTogether
+                        ? `Preview, edit and download one invoice for these ${invoiceClientCount} sites`
+                        : "Preview, edit and download an invoice for the entries in this list"
                       : invoiceRows.length === 0
                         ? "No entries in this list"
                         : `This list has ${invoiceClientCount} clients — search or add a Client condition so only one is left`}

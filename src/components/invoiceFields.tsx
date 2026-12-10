@@ -88,3 +88,14 @@ export function ClientNameField({ value, onChange, clients, onPick }: {
     </div>
   );
 }
+
+/** On-screen stand-in for the pre-printed part of letterhead paper: the PDF
+ *  leaves this area empty so the paper's own header / footer shows. */
+export function LetterheadGap({ where, className = "" }: { where: "header" | "footer"; className?: string }) {
+  return (
+    <div className={`${where === "header" ? "h-[128px] mb-2" : "h-[62px] mt-3"} rounded border border-dashed border-slate-300 bg-slate-50
+      flex items-center justify-center text-[11px] font-normal not-italic text-slate-400 select-none ${className}`}>
+      {where === "header" ? "Letterhead header — left blank on the PDF" : "Letterhead footer — left blank on the PDF"}
+    </div>
+  );
+}
