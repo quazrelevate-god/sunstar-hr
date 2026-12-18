@@ -13,11 +13,46 @@ const FLOOR_SEED   = ["SOG", "FF", "SF", "RF", "GF"];
 const STATUS_OPTS  = ["DONE", "IN PROGRESS", "PENDING"];
 const SUGGEST_COLS = ["cluster","phase","villa","bedroom_type","floor_type","description","client","status","apartment_number"] as const;
 
-/** Fresh blank morning form. Dates recompute at call time (not page load) so a
+/* ---- "Same as last time" for the morning form ----
+ *
+ * A team works the same job for days, so the four fields that rarely change —
+ * Cluster, Villa, Client and Description — open pre-filled with what this
+ * employee entered last (owner request, 2026-12-19). They stay editable.
+ * Kept on the device under the employee's own id, so another employee on a
+ * shared tablet gets their own last values, never someone else's. */
+const STICKY = ["cluster", "villa", "client", "description"] as const;
+type Sticky = Partial<Record<(typeof STICKY)[number], string>>;
+const stickyKey = (userId: string | null | undefined) => `sunstar-entry-last-${userId ?? "anon"}`;
+function readSticky(userId: string | null | undefined): Sticky | null {
+  try {
+    const raw = localStorage.getItem(stickyKey(userId));
+    const v = raw ? JSON.parse(raw) : null;
+    if (!v || typeof v !== "object") return null;
+    const out: Sticky = {};
+    for (const k of STICKY) if (typeof v[k] === "string" && v[k].trim()) out[k] = v[k];
+    return Object.keys(out).length ? out : null;
+  } catch { return null; }
+}
+function writeSticky(userId: string | null | undefined, row: Sticky) {
+  try {
+    const out: Sticky = {};
+    for (const k of STICKY) out[k] = (row[k] ?? "").toString().trim();
+    localStorage.setItem(stickyKey(userId), JSON.stringify(out));
+  } catch { /* storage unavailable */ }
+}
+
+/** Fresh morning form. Dates recompute at call time (not page load) so a
  *  tablet left open overnight still defaults to today's Dubai date. Times are
- *  pre-filled with the shift defaults (editable); every other field is blank
- *  so one employee can never see another's leftover values on a shared tablet. */
-function emptyNew(): Partial<WorkEntry> {
+ *  pre-filled with the shift defaults (editable). Cluster, Villa, Client and
+ *  Description start with this employee's last values when given (`last`);
+ *  every other field is blank. */
+function emptyNew(last?: Sticky | null): Partial<WorkEntry> {
+  return {
+    ...emptyBlank(),
+    ...(last ?? {}),
+  };
+}
+function emptyBlank(): Partial<WorkEntry> {
   return {
     cluster: "",
     phase: "",
@@ -564,8 +599,31 @@ function NewEntryTab({
   suggestions: SuggestionMap;
 }) {
   const { employee } = useAuth();
-  const [form, setForm] = useState<Partial<WorkEntry>>(() => emptyNew());
+  const uid = employee?.id ?? null;
+  const [form, setForm] = useState<Partial<WorkEntry>>(() => emptyNew(readSticky(uid)));
+  /** True while Cluster / Villa / Client / Description still show the last entry's values. */
+  const [prefilled, setPrefilled] = useState<boolean>(() => !!readSticky(uid));
   const [saving, setSaving] = useState(false);
+
+  // First time on this device (nothing remembered yet): take the four fields
+  // from this employee's latest entry they can still read, unless they have
+  // already started typing.
+  useEffect(() => {
+    if (!uid || readSticky(uid)) return;
+    let stale = false;
+    supabase.from("sunstar_work_entries").select("cluster,villa,client,description")
+      .eq("employee_id", uid).order("created_at", { ascending: false }).limit(1)
+      .then(({ data }) => {
+        const row = (data ?? [])[0] as Sticky | undefined;
+        if (stale || !row) return;
+        const last: Sticky = {};
+        for (const k of STICKY) if ((row[k] ?? "").toString().trim()) last[k] = (row[k] ?? "").toString().trim();
+        if (!Object.keys(last).length) return;
+        setForm((f) => (STICKY.some((k) => (f[k] ?? "").toString().trim()) ? f : { ...f, ...last }));
+        setPrefilled(true);
+      });
+    return () => { stale = true; };
+  }, [uid]);
 
   function set<K extends keyof WorkEntry>(k: K, v: WorkEntry[K]) {
     setForm((f) => ({ ...f, [k]: v }));
@@ -666,10 +724,12 @@ function NewEntryTab({
       const { error } = await supabase.from("sunstar_work_entries").insert(payload);
       if (error) return flash(error.message, "error");
       flash(`Queued · Villa ${villa}`, "success");
-      // Fully blank form on next entry — no values retained from the submitted one.
-      // (History still powers the typeahead suggestions, so repeat values are
-      // one tap away without being pre-filled.)
-      setForm(emptyNew());
+      // Next entry opens with the same Cluster, Villa, Client and Description
+      // (they rarely change day to day); everything else starts blank.
+      const last: Sticky = { cluster: payload.cluster, villa, client, description: payload.description };
+      writeSticky(uid, last);
+      setForm(emptyNew(readSticky(uid)));
+      setPrefilled(true);
       onDone();
     } finally {
       setSaving(false);
@@ -687,6 +747,14 @@ function NewEntryTab({
         <div className="text-xs md:text-sm text-gray-500 mt-1">
           Enter the job identifiers and times. Actual hours and point counts are filled later from the Queue tab.
         </div>
+        {prefilled && STICKY.some((k) => (form[k] ?? "").toString().trim()) && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-sky-50 border border-sky-100 px-3 py-2 text-xs md:text-sm text-sky-900">
+            <span>Cluster, Villa, Client and Description are filled from your last entry. Change them if today's job is different.</span>
+            <button type="button"
+              onClick={() => { setForm((f) => ({ ...f, cluster: "", villa: "", client: "", description: "" })); setPrefilled(false); }}
+              className="font-semibold underline underline-offset-2 text-sky-800">Clear these four</button>
+          </div>
+        )}
       </div>
 
       {/* Mobile-first grid: 1 column on phones, 2 on larger phones, 3 on tablet+ */}

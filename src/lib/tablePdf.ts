@@ -1,9 +1,9 @@
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { CellDef, RowInput } from "jspdf-autotable";
-import { COMPANY_DEFAULTS, fmtMoney, parseNum } from "./invoice";
+import { COMPANY_DEFAULTS, fmtMoney } from "./invoice";
 import type { TableInvoice } from "./invoiceFormats";
-import { columnWidths, grandInWords, mergeSpans, pctText, tableTotals } from "./invoiceFormats";
+import { TABLE_FONT, fitWidths, grandInWords, mergeSpans, printText, tableTotals } from "./invoiceFormats";
 import { M, W, PAGE_W, PAGE_H, drawCompanyHeader, wrap, LETTERHEAD_TOP, LETTERHEAD_BOTTOM } from "./invoicePdf";
 import type { InvoiceImages, PrintOpts } from "./invoicePdf";
 
@@ -14,25 +14,18 @@ import type { InvoiceImages, PrintOpts } from "./invoicePdf";
  *     banner repeat on every page, followed by the column headings;
  *   - "merged" cells (SN, scope, type, plot) are drawn once per page, centred
  *     over the rows they cover;
+ *   - every fixed column is as wide as its longest cell, so short values
+ *     ("MAINTANCE", "GF,FF,RF") never drop their last letters to a new line;
  *   - totals stay together on one page, with the company stamp over them.
  * In letterhead mode nothing is drawn in the pre-printed header and footer
  * areas of the paper.
  */
 
 const GRID = 0.2;
-const BODY_FONT = 8;
+const BODY_FONT = TABLE_FONT;
 const ROW_H = 5.6;
 const GREY: [number, number, number] = [217, 217, 217];
 type Rect = { x: number; y: number; w: number; h: number; page: number; text: string };
-
-const numText = (s: string) => {
-  const n = parseNum(s ?? "");
-  return n == null ? (s ?? "") : n.toLocaleString("en-US", { maximumFractionDigits: 2 });
-};
-const moneyText = (s: string) => {
-  const n = parseNum(s ?? "");
-  return n == null ? (s ?? "") : fmtMoney(n);
-};
 
 /** The block above the table. Returns the y below it; draws only when asked
  *  (a dry run measures its height so every page reserves the same space). */
@@ -125,7 +118,11 @@ export function renderTablePdf(inv: TableInvoice, img: InvoiceImages, opts: Prin
   doc.setProperties({ title: `Invoice ${inv.invoiceNo}`.trim(), author: "Sunstar Technical Services LLC" });
   const hours = inv.format === "hours";
   const cols = inv.columns;
-  const widths = columnWidths(cols, W);
+  const widths = fitWidths(inv, W, (text, bold) => {
+    doc.setFont("helvetica", bold ? "bold" : "normal");
+    doc.setFontSize(BODY_FONT);
+    return doc.getTextWidth(text);
+  });
   const columnStyles = Object.fromEntries(widths.map((w, i) => [i, { cellWidth: w }]));
   const bottom = opts.letterhead ? LETTERHEAD_BOTTOM : M;
 
@@ -167,13 +164,17 @@ export function renderTablePdf(inv: TableInvoice, img: InvoiceImages, opts: Prin
     });
   });
 
-  const cellText = (key: string, r: Record<string, string>) =>
-    key === "pct" || key === "prevPct" ? (r[key]?.trim() ? pctText(r[key]) : "")
-    : key === "amount" || key === "prevTotal" || (hours && (key === "rate" || key === "hours")) ? (r[key]?.trim() ? moneyText(r[key]) : "")
-    : key === "qty" || key === "rate" ? numText(r[key] ?? "")
-    : (r[key] ?? "");
+  // A list too long for its column ("134,196,197,…") breaks after a comma,
+  // never in the middle of a number.
+  const cellText = (key: string, r: Record<string, string>, ci: number) => {
+    const t = printText(inv.format, key, r);
+    if (!t.includes(",") || /^-?[\d,]+(\.\d+)?$/.test(t)) return t;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(BODY_FONT);
+    return doc.getTextWidth(t) > widths[ci] - 2.3 ? t.replace(/,\s*/g, ", ") : t;
+  };
 
-  const body: RowInput[] = inv.rows.map((r, i) => cols.map((c): CellDef => {
+  const body: RowInput[] = inv.rows.map((r, i) => cols.map((c, ci): CellDef => {
     if (c.merge) {
       return {
         content: "",
@@ -183,7 +184,7 @@ export function renderTablePdf(inv: TableInvoice, img: InvoiceImages, opts: Prin
         },
       };
     }
-    return { content: cellText(c.key, r), styles: { halign: c.align, minCellHeight: minH[i], ...(c.key === "amount" ? { fontStyle: "bold" as const } : {}) } };
+    return { content: cellText(c.key, r, ci), styles: { halign: c.align, minCellHeight: minH[i], ...(c.key === "amount" ? { fontStyle: "bold" as const } : {}) } };
   }));
 
   const hasBands = cols.some((c) => c.band);

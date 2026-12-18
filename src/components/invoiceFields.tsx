@@ -7,31 +7,33 @@ export const EDIT =
   "w-full bg-transparent rounded-sm px-1 -mx-1 border border-transparent outline-none " +
   "hover:border-dashed hover:border-sky-400 focus:border-sky-500 focus:bg-sky-50/70 placeholder:text-slate-400 placeholder:font-normal";
 
-export function Field({ value, onChange, className = "", placeholder, inputMode }: {
+export function Field({ value, onChange, className = "", placeholder, inputMode, label }: {
   value: string; onChange: (v: string) => void; className?: string; placeholder?: string;
   inputMode?: "decimal" | "text";
+  /** Name for screen readers when the box has no visible label of its own. */
+  label?: string;
 }) {
   return (
     <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
-      inputMode={inputMode} className={`${EDIT} ${className}`} />
+      inputMode={inputMode} aria-label={label} className={`${EDIT} ${className}`} />
   );
 }
 
 /** Number field: shows "1,250.00" when idle, the raw typed value while editing. */
-export function MoneyField({ value, onChange, className = "" }: {
-  value: string; onChange: (v: string) => void; className?: string;
+export function MoneyField({ value, onChange, className = "", label }: {
+  value: string; onChange: (v: string) => void; className?: string; label?: string;
 }) {
   const [focused, setFocused] = useState(false);
   const n = parseNum(value);
   return (
-    <input value={focused || n == null ? value : fmtMoney(n)} inputMode="decimal"
+    <input value={focused || n == null ? value : fmtMoney(n)} inputMode="decimal" aria-label={label}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       onChange={(e) => onChange(e.target.value)} className={`${EDIT} ${className}`} />
   );
 }
 
-export function Area({ value, onChange, className = "", placeholder }: {
-  value: string; onChange: (v: string) => void; className?: string; placeholder?: string;
+export function Area({ value, onChange, className = "", placeholder, label }: {
+  value: string; onChange: (v: string) => void; className?: string; placeholder?: string; label?: string;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -42,7 +44,7 @@ export function Area({ value, onChange, className = "", placeholder }: {
   }, [value]);
   return (
     <textarea ref={ref} rows={1} value={value} onChange={(e) => onChange(e.target.value)}
-      placeholder={placeholder} className={`${EDIT} resize-none overflow-hidden leading-snug ${className}`} />
+      placeholder={placeholder} aria-label={label} className={`${EDIT} resize-none overflow-hidden leading-snug ${className}`} />
   );
 }
 
@@ -88,6 +90,23 @@ export function ClientNameField({ value, onChange, clients, onPick }: {
     </div>
   );
 }
+
+/** Delete button for one row of an invoice table. Always visible in the
+ *  margin to the right of the row (it is not part of the PDF) — users did not
+ *  find the old hover-only "×". Put it in the row's last cell, which must be
+ *  `relative`. */
+export function RowDelete({ onClick, title = "Delete this row" }: { onClick: () => void; title?: string }) {
+  return (
+    <button type="button" title={title} aria-label={title} onClick={onClick}
+      className="absolute -right-[26px] top-1/2 -translate-y-1/2 w-[19px] h-[19px] flex items-center justify-center rounded-full
+        border border-red-200 bg-red-50 text-red-600 font-bold text-[13px] leading-none font-sans
+        hover:bg-red-600 hover:border-red-600 hover:text-white transition-colors">×</button>
+  );
+}
+
+/** Amber wash on a box the invoice needs but nobody has filled yet (the
+ *  client's address): seen at once, typed once, remembered. */
+export const missing = (v: string) => (v.trim() ? "" : "!bg-amber-100 !border-amber-300 placeholder:!text-amber-700");
 
 /** On-screen stand-in for the pre-printed part of letterhead paper: the PDF
  *  leaves this area empty so the paper's own header / footer shows. */

@@ -18,6 +18,10 @@ import type { RatioSheet } from "../lib/financeExport";
  * ratio yet. An entry's day is its End date (Start date if End is missing),
  * the same rule as the Finalized period filter. Opens on today every time.
  *
+ * Rows open sorted by Ratio, lowest first (the projects that need attention
+ * lead the sheet). Clicking a column heading sorts by that column; clicking
+ * it again reverses the order. The downloads follow the order on screen.
+ *
  * With FINANCE_FEATURES on there is a Day | Month switch: Month view hides the
  * day filters and adds the company's loan EMIs for that month to the expenses
  * (EMIs are monthly, so they only make sense against a whole month), and the
@@ -43,6 +47,11 @@ const num = (n: number, digits = 2) => n.toLocaleString("en-US", { maximumFracti
 /** 12,945.60 — money with two decimals. */
 const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+type SortKey = "project" | "hours" | "ratio" | "leader";
+type Sort = { key: SortKey; dir: "asc" | "desc" };
+const DEFAULT_SORT: Sort = { key: "ratio", dir: "asc" };
+const SORT_NAME: Record<SortKey, string> = { project: "Project", hours: "Total Hrs", ratio: "Ratio", leader: "Team leader" };
+
 export default function AdminDailyRatio({ finalized, allRows }: { finalized: WorkEntry[]; allRows: WorkEntry[] }) {
   const today = todayDubai();
   const yesterday = addDays(today, -1);
@@ -52,6 +61,10 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
   const [mode, setMode] = useState<"day" | "month">("day");
   const [loans, setLoans] = useState<Loan[]>([]);
   const [busy, setBusy] = useState<"" | "pdf" | "xlsx">("");
+  const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
+  /** Same column again → reverse; another column → that column, ascending. */
+  const sortBy = (key: SortKey) =>
+    setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   useEffect(() => {
     if (!FINANCE_FEATURES) return;
     supabase.from("sunstar_loans").select("*").order("sort").then(({ data }) => setLoans((data as Loan[]) ?? []));
@@ -103,6 +116,19 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [finalized, lo, hi, mode, loans]);
 
+  // The rows in the order chosen from the column headings. Equal values fall
+  // back to the project name so the order never jumps about.
+  const rows = useMemo(() => {
+    const text = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+    const sign = sort.dir === "asc" ? 1 : -1;
+    return [...summary.list].sort((a, b) => {
+      const d = sort.key === "project" ? text(a.project, b.project)
+        : sort.key === "leader" ? text(a.leader, b.leader)
+        : a[sort.key] - b[sort.key];
+      return d * sign || text(a.project, b.project);
+    });
+  }, [summary.list, sort]);
+
   // Entries in these days that still wait for actuals or a price.
   const pending = useMemo(() => allRows.filter((r) => r.state !== "FINALIZED" && inRange(r)).length,
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -125,7 +151,7 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
     setBusy(kind);
     try {
       const sheet: RatioSheet = {
-        label, single, rows: summary.list.map((p) => ({ project: p.project, hours: p.hours, amount: p.amount, ratio: p.ratio, leader: p.leader })),
+        label, single, rows: rows.map((p) => ({ project: p.project, hours: p.hours, amount: p.amount, ratio: p.ratio, leader: p.leader })),
         hours: summary.hours, amount: summary.amount, ratio: summary.ratio, labour: summary.labour,
         emis: summary.emis, expenses: summary.expenses, achieve: summary.achieve,
         fileTag: single ? lo : wholeMonth ? lo.slice(0, 7) : `${lo}_to_${hi}`,
@@ -138,6 +164,20 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
   const chip = (active: boolean) =>
     `text-xs font-semibold px-3 py-1.5 rounded-md transition ${active ? "bg-white shadow-sm text-brand-blueDark" : "text-slate-500 hover:text-brand-ink"}`;
   const cell = "border border-slate-300 px-3 py-2";
+  /** A column heading that sorts the sheet; shows ▲ / ▼ on the active column. */
+  const sortHead = (key: SortKey, text: string, width = "") => {
+    const on = sort.key === key;
+    return (
+      <th className={`border border-slate-300 p-0 ${width}`} aria-sort={on ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+        <button type="button" onClick={() => sortBy(key)}
+          title={on ? `Sorted ${sort.dir === "asc" ? "low to high (A→Z)" : "high to low (Z→A)"} — click to reverse` : `Click to sort by ${SORT_NAME[key]}`}
+          className={`w-full px-3 py-2 inline-flex items-center justify-center gap-1 font-bold hover:bg-slate-100 transition ${on ? "text-brand-blueDark" : ""}`}>
+          {text}
+          <span className={`text-[10px] ${on ? "" : "text-slate-300"}`} aria-hidden="true">{on ? (sort.dir === "asc" ? "▲" : "▼") : "↕"}</span>
+        </button>
+      </th>
+    );
+  };
 
   return (
     <div className="max-w-4xl mx-auto space-y-4">
@@ -208,6 +248,18 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
 
       {/* Summary sheet */}
       <div className="bg-white rounded-2xl shadow-sm p-4 md:p-6">
+        <div className="flex flex-wrap items-center gap-2 mb-3 text-xs text-slate-600">
+          <span className="font-semibold">Order</span>
+          <select aria-label="Sort by" value={sort.key} onChange={(e) => setSort({ key: e.target.value as SortKey, dir: sort.dir })}
+            className="border border-slate-200 rounded-lg px-2 py-1 text-sm bg-white text-brand-ink">
+            {(Object.keys(SORT_NAME) as SortKey[]).map((k) => <option key={k} value={k}>{SORT_NAME[k]}</option>)}
+          </select>
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="group" aria-label="Sort direction">
+            <button type="button" aria-pressed={sort.dir === "asc"} className={chip(sort.dir === "asc")} onClick={() => setSort({ ...sort, dir: "asc" })}>▲ Ascending</button>
+            <button type="button" aria-pressed={sort.dir === "desc"} className={chip(sort.dir === "desc")} onClick={() => setSort({ ...sort, dir: "desc" })}>▼ Descending</button>
+          </div>
+          <span className="text-slate-400">or click a column heading</span>
+        </div>
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr>
@@ -220,10 +272,10 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
             </tr>
             <tr className="bg-slate-50">
               <th className={`${cell} w-16 text-center`}>SR.NO</th>
-              <th className={`${cell} text-center`}>Project</th>
-              <th className={`${cell} w-24 text-center`}>Total Hrs</th>
-              <th className={`${cell} w-20 text-center`}>Ratio</th>
-              <th className={`${cell} w-44 text-center`}>TEAM LEADER</th>
+              {sortHead("project", "Project")}
+              {sortHead("hours", "Total Hrs", "w-28")}
+              {sortHead("ratio", "Ratio", "w-24")}
+              {sortHead("leader", "TEAM LEADER", "w-44")}
             </tr>
           </thead>
           <tbody>
@@ -234,7 +286,7 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
                   <div className="text-xs mt-1">Entries show here once they're finalized (priced) in the Queue.</div>
                 </td>
               </tr>
-            ) : summary.list.map((p, i) => {
+            ) : rows.map((p, i) => {
               const low = p.ratio < LOW_RATIO, loss = p.ratio < EXPENSE_PER_HOUR;
               return (
                 <tr key={p.project}>

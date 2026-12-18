@@ -20,7 +20,7 @@ create table if not exists public.sunstar_invoice_profiles (
   format          text not null check (format in ('itemised', 'slab', 'lights', 'hours', 'proforma', 'standard')),
   bill_name       text not null default '',
   bill_address    text not null default '',
-  bill_trn        text not null default '',  -- the whole line as printed, e.g. 'VAT # 100484592900003'
+  bill_trn        text not null default '',  -- the whole line as printed, e.g. 'TRN: 100484592900003'
   project         text not null default '',
   last_invoice_no text not null default '',
   retention       numeric not null default 0 check (retention >= 0 and retention <= 100),
@@ -49,7 +49,7 @@ create trigger sunstar_invoice_profiles_touch
 with ginco as (select
   'GINCO ELECTROMECHANICAL CONTRACTING (L.L.C)'::text as n,
   E'P.O.BOX.112191,DUBAI - UAE.\nOFFICE#409,D.B.C.S BUILDING, UMM AL RAMOOL'::text as a,
-  'VAT # 100484592900003'::text as t),
+  'TRN: 100484592900003'::text as t),
 china as (select
   'M/S CHINA RAILWAY 18TH BUREAU GROUP LLC'::text as n, E'PO.BOX:48881\nDUBAI UAE'::text as a, 'TRN:100056590100003'::text as t,
   'PARK LANE- PROPSED B+G+6+NOS RESIDENTIAL TOWER DUBAI-UAE'::text as p),

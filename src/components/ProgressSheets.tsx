@@ -5,7 +5,7 @@ import type { ProformaDoc, ProgressRow, SummaryDoc } from "../lib/progress";
 import {
   rowCalc, proformaTotals, summaryTotals, amountInWords, fmtPct, fmtQtyNum, newProgressRow,
 } from "../lib/progress";
-import { EDIT, Field, MoneyField, Area, ClientNameField, LetterheadGap } from "./invoiceFields";
+import { EDIT, Field, MoneyField, Area, ClientNameField, LetterheadGap, RowDelete } from "./invoiceFields";
 
 /* Editable A4 previews for the two China Railway–style documents. They
  * mirror the PDFs in lib/progressPdf.ts; every text and number can be typed
@@ -110,13 +110,8 @@ export function ProformaSheet({ doc, set, clients, onPickClient, logoUrl, stampU
                   <td colSpan={13} className={cell} />
                 </tr>
               )}
-              <tr className="group">
-                <td className={`${cell} text-center relative`}>
-                  <span className="group-hover:invisible">{num_}</span>
-                  <button type="button" title="Remove row"
-                    onClick={() => set("rows", doc.rows.filter((x) => x.id !== r.id))}
-                    className="absolute inset-0 hidden group-hover:flex items-center justify-center text-red-600 font-bold text-base">×</button>
-                </td>
+              <tr>
+                <td className={`${cell} text-center`}>{num_}</td>
                 <td className={cell}><Area value={r.item} onChange={(v) => setRow(r.id, "item", v)} /></td>
                 <td className={cell}><Field value={r.uom} onChange={(v) => setRow(r.id, "uom", v)} className="text-center" /></td>
                 <td className={cell}>
@@ -134,7 +129,10 @@ export function ProformaSheet({ doc, set, clients, onPickClient, logoUrl, stampU
                 <td className={`${cell} text-right`}>{fmtPct(c.cumPct)}</td>
                 <td className={`${cell} text-right`}>{dash(c.prevAmt)}</td>
                 <td className={`${cell} text-right font-bold`}>{dash(c.presAmt)}</td>
-                <td className={`${cell} text-right`}>{dash(c.cumAmt)}</td>
+                <td className={`${cell} text-right relative`}>
+                  {dash(c.cumAmt)}
+                  <RowDelete onClick={() => set("rows", doc.rows.filter((x) => x.id !== r.id))} />
+                </td>
               </tr>
               </Fragment>
             );

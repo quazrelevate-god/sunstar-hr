@@ -1,7 +1,9 @@
 import { LIGHT_FIELDS } from "./supabase";
 import type { WorkEntry } from "./supabase";
-import { COMPANY_DEFAULTS, nextInvoiceNo, parseNum, round2, todayDubaiDMY } from "./invoice";
+import { COMPANY_DEFAULTS, fmtMoney, nextInvoiceNo, parseNum, round2, todayDubaiDMY } from "./invoice";
+import type { BillingClient } from "./invoice";
 import { amountInWords, clientKey, pickCountField } from "./progress";
+import type { SavedSoaRow } from "./soa";
 
 /*
  * Client-specific invoice formats, modelled on the owners' sample invoices
@@ -48,6 +50,8 @@ export type ProfileSettings = {
   floors?: Record<string, string>;     // floor name as printed (SOG → RAFT SLAB)
   /* any table format */
   ourTrn?: string;                     // Sunstar TRN as printed for this client, when changed
+  /* statement of account printed after the invoice: earlier invoices and payments */
+  soa?: { rows: SavedSoaRow[] };
   /* hours */
   monthInNo?: boolean;                 // invoice number carries MM/YY (INV/ZA-AL-11/26/06)
   po?: string;
@@ -70,7 +74,7 @@ export type Profile = {
   format: FormatId;
   bill_name: string;
   bill_address: string;
-  bill_trn: string;       // whole line as printed, e.g. "VAT # 100484592900003"
+  bill_trn: string;       // whole line as printed, e.g. "TRN: 100484592900003"
   project: string;
   last_invoice_no: string;
   retention: number;
@@ -213,15 +217,41 @@ export function blankProfile(label: string, format: FormatId): Profile {
   };
 }
 
+/** The company a client name belongs to: its first real word
+ *  ("GINCO-PAWAN-GC05-SW/SO" → GINCO, "M/S MEPTRON …" → MEPTRON). */
+const company = (s: string) => ((s ?? "").toUpperCase().match(/[A-Z]{3,}/)?.[0] ?? "").replace(/^GINGO$/, "GINCO");
+
+/** Fill in a missing "To" block. A client name with no saved address takes
+ *  the name, address and TRN of the same company's saved client — another
+ *  site's profile, else the billing client saved before formats existed
+ *  ("BILT EDEN -DEVA" → BILT MIDDLE EAST LLC, P.O.BOX:239 …). Without this a
+ *  new site printed its own site name with no address, and downloading saved
+ *  that blank block for next time. A block that already has an address, or a
+ *  name the admin typed themselves, is left alone. */
+export function completeParty(p: Profile, profiles: Profile[], clients: BillingClient[] = []): Profile {
+  if (p.bill_address.trim()) return p;
+  const mine = company(p.client_label);
+  if (!mine) return p;
+  const siteNames = new Set(profiles.map((x) => x.client_key));
+  const isSiteName = (name: string) => !name.trim() || clientKey(name) === p.client_key || siteNames.has(clientKey(name));
+  type Donor = { bill_name: string; bill_address: string; bill_trn: string };
+  const donors: Donor[] = [
+    ...profiles.filter((x) => x.client_key !== p.client_key && x.bill_address.trim() && x.bill_name.trim()
+      && (company(x.client_label) === mine || company(x.bill_name) === mine)),
+    ...clients.filter((c) => c.address?.trim() && company(c.name) === mine)
+      .map((c) => ({ bill_name: c.name.trim(), bill_address: c.address.trim(), bill_trn: c.trn?.trim() ? `TRN: ${bareTrn(c.trn)}` : "" })),
+  ];
+  const donor = isSiteName(p.bill_name)
+    ? donors[0]
+    : donors.find((d) => clientKey(d.bill_name) === clientKey(p.bill_name));
+  return donor ? { ...p, bill_name: donor.bill_name, bill_address: donor.bill_address, bill_trn: trnLine(donor.bill_trn) } : p;
+}
+
 /** Starting point for a client name with no saved profile: the guessed
  *  format, plus the "To" block of a saved client from the same company
  *  (a new "GINCO-…" job is still billed to GINCO). */
-export function starterProfile(label: string, rows: WorkEntry[], profiles: Profile[]): Profile {
-  const p = blankProfile(label, guessFormat(label, rows));
-  const company = (s: string) => (s.toUpperCase().match(/[A-Z]{3,}/)?.[0] ?? "").replace(/^GINGO$/, "GINCO");
-  const mine = company(label);
-  const kin = mine ? profiles.find((x) => x.bill_name && company(x.client_label) === mine) : undefined;
-  return kin ? { ...p, bill_name: kin.bill_name, bill_address: kin.bill_address, bill_trn: kin.bill_trn } : p;
+export function starterProfile(label: string, rows: WorkEntry[], profiles: Profile[], clients: BillingClient[] = []): Profile {
+  return completeParty(blankProfile(label, guessFormat(label, rows)), profiles, clients);
 }
 
 /* ------------------------------------------------------------- columns */
@@ -293,6 +323,10 @@ function rateAndPct(amount: number, qty: number, known: number | undefined): { r
   return { rate: round2(amount / q), pct: 100 };
 }
 
+/** One floor however it was typed on the entry form: "ROOF" and "RF" are the
+ *  same floor and must not print twice ("RF,ROOF"). */
+const FLOOR_SHORT: Record<string, string> = { ROOF: "RF", GROUND: "GF", FIRST: "FF", SECOND: "SF", BASEMENT: "B" };
+
 function itemisedRows(rows: WorkEntry[], s: ProfileSettings): TRow[] {
   const rowBy = s.rowBy ?? "villa", qtyFrom = s.qtyFrom ?? "count";
   const countKey = pickCountField(rows);
@@ -309,7 +343,9 @@ function itemisedRows(rows: WorkEntry[], s: ProfileSettings): TRow[] {
     const key = [scopeKey, type, plotKey(plot), ...(rowBy === "villa" ? [villa] : [])].join("|");
     const g = groups.get(key) ?? { scopeKey, type, plot, villas: new Set<string>(), floors: new Set<string>(), count: 0, amount: 0 };
     if (villa) g.villas.add(villa);
-    up(r.floor_type).split(/[\s,./-]+/).filter(Boolean).forEach((f) => g.floors.add(f));
+    up(r.floor_type).split(/[\s,./-]+/).filter(Boolean)
+      .map((f) => FLOOR_SHORT[f] ?? f).filter((f) => f !== "FLOOR")
+      .forEach((f) => g.floors.add(f));
     g.count += countKey ? countOf(r, countKey) : 0;
     g.amount += amountOf(r);
     groups.set(key, g);
@@ -473,7 +509,7 @@ export function buildTableInvoice(opts: {
     title: "TAX INVOICE",
     clientName: profile.bill_name || profile.client_label,
     clientAddress: profile.bill_address,
-    clientTrn: profile.bill_trn,
+    clientTrn: trnLine(profile.bill_trn),
     fromName: COMPANY_DEFAULTS.fromName,
     invoiceNo: nextNoFor(lastNo, s.monthInNo, month),
     invoiceDate: todayDubaiDMY(),
@@ -554,13 +590,17 @@ export function grandInWords(n: number): string {
   return Math.round(Math.abs(n) * 100) % 100 === 0 ? w.replace(/ Only$/, " Dirhams Only") : w;
 }
 
-/** Client TRN without its printed label ("VAT # 1004…" → "1004…"), and back. */
-export const bareTrn = (s: string) => (s ?? "").replace(/^\s*(?:TRN|VAT)\s*(?:NO\.?|#)?\s*[:.#-]?\s*/i, "").trim();
+/** Client TRN without its printed label ("TRN: 1004…" → "1004…"), and back. */
+export const bareTrn = (s: string) => (s ?? "").replace(/^\s*(?:VAT\s*)?(?:TRN|VAT)\s*(?:NO\.?|#)?\s*[:.#-]?\s*/i, "").trim();
+/** The client's TRN line as printed. The owners' older sheets said
+ *  "VAT # 1004…"; they asked for "TRN" instead (2026-12-19). Any other label
+ *  ("TRN NO.", "TRN-") stays as it is on that client's own invoices. */
+export const trnLine = (s: string) => (s ?? "").replace(/^\s*VAT\s*(?:TRN\s*)?(?:NO\.?|#)?\s*[:.#-]?\s*(?=\d)/i, "TRN: ");
 export function labelledTrn(typed: string, old: string): string {
   const t = typed.trim();
-  if (!t || /[a-z]/i.test(t)) return t;
-  const m = (old ?? "").match(/^\s*((?:TRN|VAT)\s*(?:NO\.?|#)?\s*[:.#-]?\s*)/i);
-  return `${m ? m[1] : "TRN:"}${t}`;
+  if (!t || /[a-z]/i.test(t)) return trnLine(t);
+  const m = trnLine(old ?? "").match(/^\s*((?:TRN|VAT)\s*(?:NO\.?|#)?\s*[:.#-]?\s*)/i);
+  return `${m ? m[1] : "TRN: "}${t}`;
 }
 
 /** "86%" — whole percent, as printed. */
@@ -569,10 +609,83 @@ export const pctText = (s: string) => {
   return n == null ? (s ?? "") : `${Math.round(n)}%`;
 };
 
+/** A cell as printed: money with two decimals, "86%", grouped numbers. */
+export function printText(format: TableFormat, key: string, r: Record<string, string>): string {
+  const v = r[key] ?? "";
+  const hours = format === "hours";
+  const num = (digits?: number) => {
+    const n = parseNum(v);
+    return n == null ? v : digits == null ? n.toLocaleString("en-US", { maximumFractionDigits: 2 }) : fmtMoney(n);
+  };
+  if (key === "pct" || key === "prevPct") return v.trim() ? pctText(v) : "";
+  if (key === "amount" || key === "prevTotal" || (hours && (key === "rate" || key === "hours"))) return v.trim() ? num(2) : "";
+  if (key === "qty" || key === "rate") return num();
+  return v;
+}
+
 /** Width of every column in mm for a table `total` mm wide. */
 export function columnWidths(cols: Col[], total: number): number[] {
   const fixed = cols.reduce((t, c) => t + c.w, 0);
   return cols.map((c) => (c.w > 0 ? c.w : Math.max(24, total - fixed)));
+}
+
+/* Helvetica advance widths (1/1000 em) for the printable ASCII range — the
+ * PDF's own font, so the preview sizes its columns the way the PDF does
+ * without loading the PDF library. */
+const HELV = "278 278 355 556 556 889 667 191 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 278 278 584 584 584 556 1015 667 667 722 722 667 611 778 722 278 500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 278 278 278 469 556 333 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 278 556 500 722 500 500 500 334 260 334 584"
+  .split(" ").map(Number);
+const HELV_BOLD = "278 333 474 556 556 889 722 238 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 333 333 584 584 584 611 975 722 722 722 722 667 611 778 722 278 556 722 611 833 722 778 667 778 722 667 611 722 667 944 667 667 611 333 278 333 584 556 333 556 611 556 611 556 333 611 611 278 278 556 278 889 611 611 611 611 389 556 333 611 556 778 556 556 500 389 280 389 584"
+  .split(" ").map(Number);
+/** Width of `text` in mm, set in Helvetica at `size` pt. */
+export function helvWidth(text: string, bold: boolean, size: number): number {
+  const t = bold ? HELV_BOLD : HELV;
+  let units = 0;
+  for (const ch of text) { const c = ch.charCodeAt(0); units += c >= 32 && c <= 126 ? t[c - 32] : 600; }
+  return (units / 1000) * size * (25.4 / 72);
+}
+
+/** Text width in mm at the table's body size. */
+export type Measure = (text: string, bold: boolean) => number;
+export const TABLE_FONT = 8;
+export const helvMeasure: Measure = (text, bold) => helvWidth(text, bold, TABLE_FONT);
+
+const CELL_PAD = 3;        // both paddings of a cell plus a little air (mm)
+/** The least the free-text column keeps (it also never gets narrower than its longest word). */
+const FLEX_MIN: Record<TableFormat, number> = { itemised: 30, slab: 28, lights: 36, hours: 50 };
+
+/** Column widths that keep every cell on ONE line where the page allows it.
+ *  A fixed column grows to its longest cell ("MAINTANCE", "GF,FF,RF") instead
+ *  of dropping the last letters to a second line; the room comes out of the
+ *  wide free-text column (scope / description). A column never grows past
+ *  ~2.6× its normal width — longer lists (many villas of one plot) wrap. */
+export function fitWidths(inv: TableInvoice, total: number, measure: Measure = helvMeasure): number[] {
+  const cols = inv.columns;
+  const want = cols.map((c) => {
+    if (c.w <= 0) return 0;
+    const bold = !!c.merge || c.key === "amount";
+    let need = 0;
+    for (const r of inv.rows) {
+      const t = printText(inv.format, c.key, r);
+      if (t) need = Math.max(need, measure(t, bold));
+    }
+    for (const word of c.header.split(/\s+/)) need = Math.max(need, measure(word, true));
+    const cap = Math.max(c.w, Math.min(46, c.w * 2.6));
+    return Math.max(c.w, Math.min(need + CELL_PAD, cap));
+  });
+  const base = cols.reduce((t, c) => t + c.w, 0);
+  const extra = want.reduce((t, w) => t + w, 0) - base;
+  // The free-text column wraps between words, so it needs its longest word.
+  const flex = cols.find((c) => c.w <= 0);
+  let flexMin = FLEX_MIN[inv.format];
+  if (flex) {
+    for (const r of inv.rows) for (const word of (r[flex.key] ?? "").split(/\s+/)) flexMin = Math.max(flexMin, measure(word, true) + CELL_PAD);
+    flexMin = Math.min(flexMin, 60);
+  }
+  const room = Math.max(0, total - base - flexMin);
+  const k = extra > room && extra > 0 ? room / extra : 1;      // not enough room: share it out
+  const fitted = cols.map((c, i) => (c.w > 0 ? c.w + (want[i] - c.w) * k : 0));
+  const fixed = fitted.reduce((t, w) => t + w, 0);
+  return fitted.map((w, i) => (cols[i].w > 0 ? w : Math.max(24, total - fixed)));
 }
 
 /** Row spans for a merged column: for each row, how many rows its cell

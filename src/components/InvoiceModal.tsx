@@ -8,26 +8,35 @@ import {
 import type { BillingClient, InvoiceDoc, InvoiceLine } from "../lib/invoice";
 import {
   buildProgressRows, buildProforma, buildSummary, clientKey, isChinaRailway, normLabel,
-  pickCountField, proformaTotals, typicalRate, usedCountFields,
+  pickCountField, proformaTotals, summaryTotals, typicalRate, usedCountFields,
 } from "../lib/progress";
 import type { DocDefaults, ProformaDoc, SavedItem, SummaryDoc } from "../lib/progress";
 import {
-  FORMAT_LABELS, bareTrn, buildTableInvoice, invoiceMonth, isTableFormat, labelledTrn,
+  FORMAT_LABELS, bareTrn, buildTableInvoice, completeParty, invoiceMonth, isTableFormat, labelledTrn,
   nextNoFor, phaseLabel, profileAfter, slabPhases, starterProfile, tableTotals,
 } from "../lib/invoiceFormats";
 import type { FormatId, Profile, ProfileSettings, TableFormat, TableInvoice } from "../lib/invoiceFormats";
 import logoUrl from "../assets/invoice-logo.jpg";
 import stampUrl from "../assets/invoice-stamp.jpg";
 import stampPngUrl from "../assets/invoice-stamp.png";
-import { EDIT, Field, MoneyField, Area, ClientNameField, LetterheadGap } from "./invoiceFields";
+import { applyLive, blankSoaRow, buildSoa, sameInvoice, soaLive, soaToSave } from "../lib/soa";
+import type { SavedSoaRow, SoaDoc, SoaLive } from "../lib/soa";
+import { EDIT, Field, MoneyField, Area, ClientNameField, LetterheadGap, RowDelete, missing } from "./invoiceFields";
 import { ProformaSheet, SummarySheet } from "./ProgressSheets";
 import { TableSheet } from "./TableSheet";
+import { SoaSheet } from "./SoaSheet";
 
 const TABLE = "sunstar_invoice_clients";
 const ITEMS = "sunstar_progress_items";
 const PROFILES = "sunstar_invoice_profiles";
 /** "0" = plain paper (draw the company header / footer); anything else = letterhead. */
 const LETTERHEAD_KEY = "sunstar-invoice-letterhead";
+/** "0" = no statement of account behind the invoice; anything else = attach it. */
+const SOA_KEY = "sunstar-invoice-soa";
+
+/** "11/12/2026" ⇄ "2026-12-11" for the invoice-date picker ("" when it isn't a date). */
+const dmyToIso = (s: string) => { const m = s.trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/); return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : ""; };
+const isoToDmy = (s: string) => s.split("-").reverse().join("/");
 
 /** Save the client's invoice profile(s): format, "To" block, numbering and
  *  the settings learnt from this invoice — so next time it opens ready. */
@@ -153,6 +162,10 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
   const [proforma, setProforma] = useState<ProformaDoc | null>(null);
   const [summary, setSummary] = useState<SummaryDoc | null>(null);
   const [table, setTable] = useState<TableInvoice | null>(null);
+  const [soaOn, setSoaOn] = useState(() => {
+    try { return localStorage.getItem(SOA_KEY) !== "0"; } catch { return true; }
+  });
+  const [soa, setSoa] = useState<SoaDoc | null>(null);
   const [countKey, setCountKey] = useState("");
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -203,10 +216,12 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
 
   const billing = matchBillingClient(entryClient, clients);
   const countOptions = useMemo(() => usedCountFields(clientRows), [clientRows]);
-  /** The saved profile, or a starting one for a client that has none yet. */
+  /** The saved profile, or a starting one for a client that has none yet.
+   *  Either way a missing address is filled from the same company's saved
+   *  client (a new BILT site is billed to BILT MIDDLE EAST LLC). */
   const seed = useMemo(
-    () => profile ?? starterProfile(entryClient, clientRows, profiles),
-    [profile, entryClient, clientRows, profiles],
+    () => (profile ? completeParty(profile, profiles, clients) : starterProfile(entryClient, clientRows, profiles, clients)),
+    [profile, entryClient, clientRows, profiles, clients],
   );
   /** "To" block and numbering: the client's profile first, else the saved billing client. */
   const party = {
@@ -215,6 +230,67 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
     trn: seed.bill_name ? bareTrn(seed.bill_trn) : (billing?.trn ?? ""),
     project: seed.project || billing?.last_project || "",
     lastInvoiceNo: seed.last_invoice_no || billing?.last_invoice_no || "",
+  };
+
+  /* Statement of account behind the invoice: its heading and the line for
+   * this invoice follow whatever the invoice on screen says. */
+  const phaseRows = useMemo(
+    () => (phase ? clientRows.filter((r) => phaseLabel(r.cluster) === phase) : clientRows),
+    [clientRows, phase],
+  );
+  const live = useMemo<SoaLive | null>(() => {
+    const details = `${grouped ? groupLabels.join(" / ") : entryClient}${phase ? ` - ${phase}` : ""}`;
+    if (docType === "table" && table) {
+      const x = tableTotals(table);
+      return soaLive({
+        clientName: table.clientName, clientAddress: table.clientAddress, clientTrn: table.clientTrn, project: table.project,
+        invoiceNo: table.invoiceNo, invoiceDate: table.invoiceDate, details, amount: x.subtotal, rRate: x.rRate, vRate: x.vRate, entries: phaseRows,
+      });
+    }
+    if (docType === "standard" && inv) {
+      const x = totals(inv);
+      return soaLive({
+        clientName: inv.clientName, clientAddress: inv.clientAddress, clientTrn: inv.clientTrn.trim() ? `TRN: ${inv.clientTrn.trim()}` : "",
+        project: inv.project, invoiceNo: inv.invoiceNo, invoiceDate: inv.invoiceDate, details, amount: x.subtotal, rRate: 0, vRate: x.rate, entries: clientRows,
+      });
+    }
+    if (docType === "summary" && summary) {
+      const x = summaryTotals(summary);
+      // The summary keeps "TRN: …" and the address in one box; the statement prints the address first.
+      const toLines = summary.toLines.split("\n");
+      const trn = toLines.find((l) => /^\s*(TRN|VAT)\b/i.test(l)) ?? "";
+      return soaLive({
+        clientName: summary.toName, clientAddress: toLines.filter((l) => l !== trn).join("\n"), clientTrn: trn.trim(), project: summary.project,
+        invoiceNo: summary.invoiceNo, invoiceDate: summary.invoiceDate, details, amount: x.work, rRate: x.rRate, vRate: x.vRate, entries: clientRows,
+      });
+    }
+    return null;     // a proforma is not billed yet: no statement behind it
+  }, [docType, table, inv, summary, phaseRows, clientRows, grouped, groupLabels, entryClient, phase]);
+  const soaView = useMemo(() => (soa && live ? applyLive(soa, live) : null), [soa, live]);
+  /** The statement that will be printed with this download, if any. */
+  const statement = soaOn ? soaView : null;
+
+  const soaHead = (field: keyof SoaDoc, value: string) => {
+    setSoa((d) => d && { ...d, [field]: value, touched: d.touched.includes(field) ? d.touched : [...d.touched, field] });
+    setDirty(true);
+  };
+  const soaRow = (id: string, field: keyof SavedSoaRow, value: string) => {
+    setSoa((d) => d && {
+      ...d,
+      rows: d.rows.map((r) => (r.id === id ? { ...r, [field]: value, touched: [...new Set([...(r.touched ?? []), field])] } : r)),
+    });
+    setDirty(true);
+  };
+  const soaRemove = (id: string) => {
+    // Deleting this invoice's line also drops the copy remembered from an
+    // earlier download of the same invoice, so it doesn't pop back.
+    const cur = soaView?.rows.find((r) => r.current);
+    setSoa((d) => d && { ...d, rows: d.rows.filter((r) => r.id !== id && !(cur && cur.id === id && sameInvoice(r, cur))) });
+    setDirty(true);
+  };
+  const soaAdd = () => {
+    setSoa((d) => d && { ...d, rows: [...d.rows, blankSoaRow(live?.row.rRate ?? "", live?.row.vRate ?? "5")] });
+    setDirty(true);
   };
 
   function makeProforma(key: string, s: ProfileSettings = settings): ProformaDoc {
@@ -289,6 +365,7 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
       setPhase("");
     }
     setDocType(isTableFormat(fmt) ? "table" : fmt);
+    setSoa(buildSoa(s.soa?.rows));
     setDirty(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, entryClient, grouped]);
@@ -329,6 +406,18 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
     setTable((d) => (d ? { ...d, [k]: v } : d));
     setDirty(true);
   };
+
+  /** The date printed on the invoice. It only changes that date: the rows
+   *  stay those of the period selected in the Finalized list. */
+  const invoiceDate = (docType === "table" ? table?.invoiceDate : docType === "standard" ? inv?.invoiceDate
+    : docType === "proforma" ? proforma?.invoiceDate : summary?.invoiceDate) ?? "";
+  function setInvoiceDate(dmy: string) {
+    setTable((d) => d && { ...d, invoiceDate: dmy });
+    setInv((d) => d && { ...d, invoiceDate: dmy });
+    setProforma((d) => d && { ...d, invoiceDate: dmy });
+    setSummary((d) => d && { ...d, invoiceDate: dmy });
+    setDirty(true);
+  }
 
   function switchType(next: DocType) {
     // The summary is built from the proforma the first time it's opened, so
@@ -373,6 +462,11 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
     if (rebuildTable(format, s, phase, "layout")) setSettings(s);
   }
 
+  function toggleSoa(on: boolean) {
+    setSoaOn(on);
+    try { localStorage.setItem(SOA_KEY, on ? "1" : "0"); } catch { /* private mode */ }
+  }
+
   function toggleLetterhead(on: boolean) {
     setLetterhead(on);
     try { localStorage.setItem(LETTERHEAD_KEY, on ? "1" : "0"); } catch { /* private mode */ }
@@ -413,18 +507,32 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
     try {
       const [logo, stamp, stampPng] = await Promise.all([toDataUrl(logoUrl), toDataUrl(stampUrl), toDataUrl(stampPngUrl)]);
       const print = { letterhead };
+      const images = { logo, stamp, stampPng };
+      let pdf: import("jspdf").jsPDF | null = null, file = "";
       if (docType === "table" && table) {
         const { renderTablePdf } = await import("../lib/tablePdf");
-        renderTablePdf(table, { logo, stamp, stampPng }, print).save(`${fileName("Invoice", table.invoiceNo, table.clientName, table.invoiceDate)}.pdf`);
+        pdf = renderTablePdf(table, images, print);
+        file = fileName("Invoice", table.invoiceNo, table.clientName, table.invoiceDate);
       } else if (docType === "standard" && inv) {
         const { renderInvoicePdf } = await import("../lib/invoicePdf");
-        renderInvoicePdf(inv, { logo, stamp }, print).save(`${fileName("Invoice", inv.invoiceNo, inv.clientName, inv.invoiceDate)}.pdf`);
+        pdf = renderInvoicePdf(inv, { logo, stamp }, print);
+        file = fileName("Invoice", inv.invoiceNo, inv.clientName, inv.invoiceDate);
       } else if (docType === "proforma" && proforma) {
         const { renderProformaPdf } = await import("../lib/progressPdf");
-        renderProformaPdf(proforma, { logo, stamp }, print).save(`${fileName("Proforma", proforma.invoiceNo, proforma.clientName, proforma.invoiceDate)}.pdf`);
+        pdf = renderProformaPdf(proforma, { logo, stamp }, print);
+        file = fileName("Proforma", proforma.invoiceNo, proforma.clientName, proforma.invoiceDate);
       } else if (docType === "summary" && summary) {
         const { renderSummaryPdf } = await import("../lib/progressPdf");
-        renderSummaryPdf(summary, { logo, stamp }, print).save(`${fileName("TaxInvoice", summary.invoiceNo, summary.toName, summary.invoiceDate)}.pdf`);
+        pdf = renderSummaryPdf(summary, { logo, stamp }, print);
+        file = fileName("TaxInvoice", summary.invoiceNo, summary.toName, summary.invoiceDate);
+      }
+      if (pdf) {
+        // The statement of account goes behind the invoice, as its last page.
+        if (statement) {
+          const { appendSoaPage } = await import("../lib/soaPdf");
+          appendSoaPage(pdf, statement, images);
+        }
+        pdf.save(`${file}.pdf`);
       }
     } catch (e: any) {
       setBusy(false);
@@ -473,6 +581,11 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
           settings: { ...settings, subject: summary.subject.trim() || settings.subject, reference: summary.reference.trim() || settings.reference },
         }];
       }
+      // The statement's lines (this invoice, earlier ones, payments typed) carry forward.
+      if (statement) {
+        const rows = soaToSave(statement);
+        next = next.map((p) => ({ ...p, settings: { ...p.settings, soa: { rows } } }));
+      }
       await saveProfiles(next);
       if (next.length) {
         const byKey = new Map(next.map((p) => [p.client_key, p]));
@@ -520,16 +633,16 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
   const countLabel = (key: string) => COUNT_FIELDS.find((f) => f.key === key)?.label ?? "—";
   const phases = format === "slab" && settings.split ? slabPhases(clientRows) : [];
   // What the listed entries add up to, next to what the invoice bills.
-  const entriesTotal = useMemo(() => {
-    const list = phase ? clientRows.filter((r) => phaseLabel(r.cluster) === phase) : clientRows;
-    return Math.round(list.reduce((sum, r) => sum + (Number(r.total_price ?? 0) || 0), 0) * 100) / 100;
-  }, [clientRows, phase]);
+  const entriesTotal = useMemo(
+    () => Math.round(phaseRows.reduce((sum, r) => sum + (Number(r.total_price ?? 0) || 0), 0) * 100) / 100,
+    [phaseRows],
+  );
   const tableSub = docType === "table" && table ? tableTotals(table).subtotal : null;
   const pick = "border border-slate-300 rounded-lg px-2 py-1 text-sm bg-white";
 
   return (
     <div className="fixed inset-0 z-40 bg-black/50 flex items-stretch justify-center p-3 md:p-6" onClick={requestClose}>
-      <div className="w-full max-w-[920px] bg-slate-100 rounded-2xl shadow-2xl flex flex-col min-h-0" onClick={(e) => e.stopPropagation()}>
+      <div className={`w-full ${statement ? "max-w-[1230px]" : "max-w-[920px]"} bg-slate-100 rounded-2xl shadow-2xl flex flex-col min-h-0`} onClick={(e) => e.stopPropagation()}>
         {/* Toolbar */}
         <div className="flex flex-wrap items-center gap-3 px-5 py-3 border-b border-slate-200 bg-white rounded-t-2xl">
           <div className="min-w-0">
@@ -659,6 +772,20 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
               </span>
             )}
             <label className="flex items-center gap-1.5 text-xs text-slate-700 font-semibold ml-auto"
+              title="The date printed on the invoice. Changing it does not change the rows: they are always the entries of the period selected in the Finalized list.">
+              Invoice date
+              <input type="date" aria-label="Invoice date" value={dmyToIso(invoiceDate)}
+                onChange={(e) => e.target.value && setInvoiceDate(isoToDmy(e.target.value))}
+                className={`${pick} !py-0.5 font-normal`} />
+            </label>
+            {docType !== "proforma" && (
+              <label className="flex items-center gap-1.5 text-xs text-slate-700 font-semibold"
+                title="Adds the statement of account as the page after the invoice. It is shown under the invoice below, and everything on it can be changed.">
+                <input type="checkbox" checked={soaOn} onChange={(e) => toggleSoa(e.target.checked)} />
+                Statement of account page
+              </label>
+            )}
+            <label className="flex items-center gap-1.5 text-xs text-slate-700 font-semibold"
               title="On: nothing is printed in the header and footer areas, so the PDF fits your pre-printed letterhead. Off: the PDF draws the Sunstar header itself, for plain paper.">
               <input type="checkbox" checked={letterhead} onChange={(e) => toggleLetterhead(e.target.checked)} />
               Letterhead paper <span className="font-normal text-slate-500">(no header / footer)</span>
@@ -702,7 +829,8 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
                 <div className="p-2 border-r border-black space-y-0.5">
                   <div>TO:</div>
                   <ClientNameField value={inv.clientName} onChange={(v) => set("clientName", v)} clients={clients} onPick={pickClient} />
-                  <Area value={inv.clientAddress} onChange={(v) => set("clientAddress", v)} placeholder="Address" />
+                  <Area value={inv.clientAddress} onChange={(v) => set("clientAddress", v)}
+                    placeholder="Client address — type it once, it is remembered" className={missing(inv.clientAddress)} />
                   <div className="flex items-baseline gap-1"><span>TRN:</span>
                     <Field value={inv.clientTrn} onChange={(v) => set("clientTrn", v)} placeholder="Client TRN" /></div>
                 </div>
@@ -750,17 +878,15 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
                 <tbody>
                   {inv.lines.map((l, i) => (
                     <tr key={l.id} className="group">
-                      <td className={`${cell} text-center relative`}>
-                        <span className="group-hover:invisible">{i + 1}</span>
-                        <button type="button" title="Remove line"
-                          onClick={() => set("lines", inv.lines.filter((x) => x.id !== l.id))}
-                          className="inv-del absolute inset-0 hidden group-hover:flex items-center justify-center text-red-600 font-bold text-base">×</button>
-                      </td>
+                      <td className={`${cell} text-center`}>{i + 1}</td>
                       <td className={cell}><Area value={l.desc} onChange={(v) => setLine(l.id, "desc", v)} placeholder="Description" /></td>
                       <td className={cell}><Area value={l.qty} onChange={(v) => setLine(l.id, "qty", v)} className="text-right" /></td>
                       <td className={cell}><Field value={l.unit} onChange={(v) => setLine(l.id, "unit", v)} className="text-center" /></td>
                       <td className={cell}><MoneyField value={l.rate} onChange={(v) => setLine(l.id, "rate", v)} className="text-right" /></td>
-                      <td className={cell}><MoneyField value={l.amount} onChange={(v) => setLine(l.id, "amount", v)} className="text-right" /></td>
+                      <td className={`${cell} relative`}>
+                        <MoneyField value={l.amount} onChange={(v) => setLine(l.id, "amount", v)} className="text-right" />
+                        <RowDelete title="Delete this line" onClick={() => set("lines", inv.lines.filter((x) => x.id !== l.id))} />
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -793,6 +919,10 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
               </div>
               {letterhead && <LetterheadGap where="footer" />}
             </div>
+          )}
+          {inv && t && statement && (
+            <SoaSheet doc={statement} onHead={soaHead} onRow={soaRow} onRemove={soaRemove} onAdd={soaAdd}
+              logoUrl={logoUrl} stampUrl={stampPngUrl} />
           )}
         </div>
       </div>

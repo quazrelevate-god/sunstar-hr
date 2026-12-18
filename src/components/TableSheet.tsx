@@ -1,12 +1,16 @@
+import { useEffect, useState } from "react";
 import { COMPANY_DEFAULTS, fmtMoney, parseNum } from "../lib/invoice";
 import type { Col, TableInvoice, TRow } from "../lib/invoiceFormats";
-import { blankRow, columnWidths, editRow, grandInWords, mergeSpans, renumber, tableTotals } from "../lib/invoiceFormats";
-import { EDIT, Field, MoneyField, Area, LetterheadGap } from "./invoiceFields";
+import { blankRow, editRow, fitWidths, grandInWords, mergeSpans, renumber, tableTotals } from "../lib/invoiceFormats";
+import { EDIT, Field, MoneyField, Area, LetterheadGap, RowDelete, missing } from "./invoiceFields";
 
 /* Editable A4 preview of the client-specific table invoices (GINCO itemised /
  * slab / light fixing, manpower hours). It mirrors lib/tablePdf.ts: the same
  * columns, merged cells and totals; every text and number can be typed over
- * before downloading. Typing in a merged cell changes its whole group. */
+ * before downloading. Typing in a merged cell changes its whole group. Each
+ * row has a delete button in the right margin, and a deleted row can be put
+ * back ("Undo delete"). Columns size themselves to their longest cell so a
+ * value like "MAINTANCE" or "GF,FF,RF" stays on one line, as in the PDF. */
 
 const MONEY = new Set(["amount", "prevTotal"]);
 
@@ -22,7 +26,11 @@ export function TableSheet({ doc, set, letterhead, logoUrl, stampUrl }: {
   const hours = doc.format === "hours";
   const cols = doc.columns;
   const n = cols.length;
-  const widths = columnWidths(cols, 182);
+  const widths = fitWidths(doc, 182);
+  /** Rows deleted in this preview, newest last, so a slip can be undone. */
+  const [trash, setTrash] = useState<{ row: TRow; at: number }[]>([]);
+  // A rebuilt invoice (other format, layout or phase) has new rows: forget the old ones.
+  useEffect(() => setTrash([]), [doc.format, doc.columns]);
   const spans = mergeSpans(doc);
   const t = tableTotals(doc);
   const cell = "border border-black px-1 py-[3px] align-middle";
@@ -37,7 +45,20 @@ export function TableSheet({ doc, set, letterhead, logoUrl, stampUrl }: {
       set("rows", doc.rows.map((r, k) => (k === i ? editRow(doc.format, r, c.key, v) : r)));
     }
   };
-  const removeRow = (id: string) => set("rows", renumber({ ...doc, rows: doc.rows.filter((r) => r.id !== id) }));
+  const removeRow = (id: string) => {
+    const at = doc.rows.findIndex((r) => r.id === id);
+    if (at < 0) return;
+    setTrash((list) => [...list, { row: doc.rows[at], at }]);
+    set("rows", renumber({ ...doc, rows: doc.rows.filter((r) => r.id !== id) }));
+  };
+  const undoRemove = () => {
+    const last = trash[trash.length - 1];
+    if (!last) return;
+    setTrash((list) => list.slice(0, -1));
+    const rows = [...doc.rows];
+    rows.splice(Math.min(last.at, rows.length), 0, last.row);
+    set("rows", renumber({ ...doc, rows }));
+  };
 
   const input = (r: TRow, i: number, c: Col) => {
     const v = r[c.key] ?? "";
@@ -90,8 +111,9 @@ export function TableSheet({ doc, set, letterhead, logoUrl, stampUrl }: {
         <div className={`border-r border-black ${hours ? "" : "divide-y divide-black"}`}>
           {hours && <div className={line}>TO:</div>}
           <div className={line}><Area value={doc.clientName} onChange={(v) => set("clientName", v)} placeholder="Client name" /></div>
-          <div className={line}><Area value={doc.clientAddress} onChange={(v) => set("clientAddress", v)} placeholder="Address" /></div>
-          <div className={line}><Field value={doc.clientTrn} onChange={(v) => set("clientTrn", v)} placeholder="Client TRN line, e.g. TRN NO. 100…" /></div>
+          <div className={line}><Area value={doc.clientAddress} onChange={(v) => set("clientAddress", v)}
+            placeholder="Client address — type it once, it is remembered" className={missing(doc.clientAddress)} /></div>
+          <div className={line}><Field value={doc.clientTrn} onChange={(v) => set("clientTrn", v)} placeholder="Client TRN line, e.g. TRN: 100…" /></div>
         </div>
         <div className="border-r border-black flex items-center px-2">
           <Area value={doc.title} onChange={(v) => set("title", v)} className="text-center text-[15px]" />
@@ -162,10 +184,7 @@ export function TableSheet({ doc, set, letterhead, logoUrl, stampUrl }: {
                 return (
                   <td key={c.key} className={`${cell} ${last ? "relative" : ""}`}>
                     {input(r, i, c)}
-                    {last && (
-                      <button type="button" title="Remove this row" onClick={() => removeRow(r.id)}
-                        className="inv-del absolute -right-6 top-1/2 -translate-y-1/2 w-5 h-5 hidden group-hover:flex items-center justify-center rounded-full text-red-600 font-bold text-sm hover:bg-red-50">×</button>
-                    )}
+                    {last && <RowDelete onClick={() => removeRow(r.id)} />}
                   </td>
                 );
               })}
@@ -217,10 +236,21 @@ export function TableSheet({ doc, set, letterhead, logoUrl, stampUrl }: {
         </>
       )}
 
-      <button type="button" onClick={() => set("rows", [...doc.rows, blankRow(doc)])}
-        className="mt-2 w-full border border-dashed border-sky-400 text-sky-700 rounded-md py-1 text-xs font-semibold hover:bg-sky-50">
-        + Add row
-      </button>
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={() => set("rows", [...doc.rows, blankRow(doc)])}
+          className="flex-1 border border-dashed border-sky-400 text-sky-700 rounded-md py-1 text-xs font-semibold hover:bg-sky-50">
+          + Add row
+        </button>
+        {trash.length > 0 && (
+          <button type="button" onClick={undoRemove} title="Put the last deleted row back where it was"
+            className="border border-dashed border-amber-400 text-amber-700 rounded-md px-3 py-1 text-xs font-semibold hover:bg-amber-50">
+            ↩ Undo delete ({trash.length})
+          </button>
+        )}
+      </div>
+      <p className="mt-1 text-[10px] text-slate-500">
+        Click a cell to change it. The red × at the right of a row deletes that row; it is not printed.
+      </p>
       {!hours && t.rRate === 0 && (
         <p className="mt-1 text-[10px] text-slate-500">Retention is 0% — the Sub total and Retention rows are left off the PDF.</p>
       )}
