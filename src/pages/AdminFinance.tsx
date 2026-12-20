@@ -5,21 +5,23 @@ import { todayDubai } from "../lib/data";
 import { Toast } from "../components/Toast";
 import type { ToastKind } from "../components/Toast";
 import {
-  MONTH_NAMES, appRevenueByMonth, buildStatement, loanMonths, money, overlayKey, pct,
+  MONTH_NAMES, appRevenueByMonth, buildStatement, enteredRange, loanMonths, money, overlayKey, pct,
 } from "../lib/finance";
-import type { Cell, EditField, FinanceMonthRow, Loan, MonthCalc, Overlay, Totals } from "../lib/finance";
+import type { Cell, EditField, FinanceMonthRow, Loan, MonthCalc, Overlay } from "../lib/finance";
 
 /*
- * Finance — the owners' Monthly Financial Performance Statement for one year.
+ * Finance — the owners' Monthly Financial Performance Statement for one year,
+ * laid out like their own Excel sheet (yellow PROFIT / CASH / RECEIVABLES band,
+ * blue and red divider columns, green total row).
  *
  * Six figures per month are typed (and saved for every admin); everything
- * else is worked out — see lib/finance.ts. Months not typed yet show a grey
- * estimate, so the rest of the year reads as a forecast. "What-if" mode lets
- * them try numbers without saving anything.
+ * else is worked out — see lib/finance.ts. A month stays blank until its
+ * figures are typed. "Still to collect" and "Status" are the owners' own
+ * columns: they are on the sheet and deliberately left empty. "What-if" mode
+ * lets them try numbers without saving anything.
  */
 
 const MONTHS_TABLE = "sunstar_finance_months";
-const YEARS_TABLE = "sunstar_finance_years";
 const LOANS_TABLE = "sunstar_loans";
 
 /** "1,234.50" / "1234.5" → 1234.5; blank → null; junk → undefined. */
@@ -32,26 +34,43 @@ function parseAmount(s: string): number | null | undefined {
 }
 
 const SOURCE_CLS: Record<Cell["source"], string> = {
-  typed: "text-brand-ink",
-  app: "text-blue-700",
-  estimate: "text-slate-400 italic",
-  auto: "text-slate-600",
-  whatif: "text-purple-800 bg-purple-100 font-semibold",
+  typed: "text-black",
+  empty: "",
+  auto: "text-black",
+  whatif: "text-purple-800 !bg-purple-100 font-semibold",
 };
 
+/* The colours of the owners' sheet. */
+const BAND = "bg-[#FFFF00]";        // 2026 · PROFIT · CASH · RECEIVABLES
+const HEAD_PROFIT = "bg-[#B7DEE8]";
+const HEAD_CASH = "bg-[#FCD5B4]";
+const HEAD_RECV = "bg-[#FFC000]";
+const GAP_BLUE = "bg-[#95B3D7]";    // divider between PROFIT and CASH
+const GAP_RED = "bg-[#FF7C80]";     // divider between CASH and RECEIVABLES
+const TOTAL = "bg-[#92D050]";
+
+/** Column widths as shares of the table (Month … Status, dividers included). */
+const WIDTHS = [9.8, 8, 8, 8, 6.4, 8, 7, 5.6, 1.4, 8, 6.4, 6, 7, 8, 1.4, 7.2, 4.8];
+const WIDTH_SUM = WIDTHS.reduce((a, b) => a + b, 0);
+
 /** One editable amount. Shows the formatted figure; click to type. Clearing
- *  the box removes the typed value (back to the estimate / automatic one). */
-function NumCell({ cell, cellKey, onCommit, title, flag }: {
+ *  the box removes the typed value (the cell is empty again, or back to the
+ *  loans list for an EMI). */
+function NumCell({ cell, cellKey, onCommit, title, flag, label, blankZero }: {
   cell: Cell;
   cellKey: string;
   onCommit: (v: number | null) => void;
   title?: string;
   /** Small amber dot (e.g. typed EMI differs from the loans list). */
   flag?: boolean;
+  label?: string;
+  /** Print a zero as an empty cell (the sheet's "Other payments" column). */
+  blankZero?: boolean;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const editing = draft !== null;
   const owns = cell.source === "typed" || cell.source === "whatif";
+  const shown = cell.value == null || (blankZero && cell.value === 0 && cell.source !== "whatif") ? "" : money(cell.value);
   // Clicking or tabbing into a cell selects the whole figure, so typing
   // replaces it (spreadsheet behaviour). The mouse-up that follows a click
   // would otherwise drop the selection and leave just a caret.
@@ -73,11 +92,12 @@ function NumCell({ cell, cellKey, onCommit, title, flag }: {
       <input
         ref={ref}
         data-cell={cellKey}
+        aria-label={label}
         inputMode="decimal"
-        value={editing ? draft : money(cell.value)}
-        placeholder={money(cell.value)}
+        value={editing ? draft : shown}
+        placeholder={editing ? shown : ""}
         title={title}
-        onFocus={() => { setDraft(owns ? String(cell.value) : ""); selectOnMouseUp.current = true; }}
+        onFocus={() => { setDraft(owns && cell.value != null ? String(cell.value) : ""); selectOnMouseUp.current = true; }}
         onMouseUp={(e) => { if (selectOnMouseUp.current) { selectOnMouseUp.current = false; e.preventDefault(); ref.current?.select(); } }}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => { selectOnMouseUp.current = false; commit(); }}
@@ -92,9 +112,9 @@ function NumCell({ cell, cellKey, onCommit, title, flag }: {
             if (next) next.focus(); else (e.target as HTMLInputElement).blur();
           }
         }}
-        className={`w-full text-right tabular-nums rounded px-1.5 py-1 border border-transparent outline-none
-          hover:border-dashed hover:border-sky-400 focus:border-sky-500 focus:bg-sky-50 focus:not-italic focus:text-brand-ink
-          placeholder:text-slate-300 placeholder:italic ${editing ? "" : SOURCE_CLS[cell.source]}`}
+        className={`block w-full h-9 text-right tabular-nums px-[5px] bg-white border border-transparent outline-none
+          hover:border-dashed hover:border-sky-500 focus:border-sky-600 focus:bg-sky-50 focus:text-black
+          placeholder:text-slate-300 ${editing ? "" : SOURCE_CLS[cell.source]}`}
       />
       {flag && !editing && <span className="absolute left-0.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-amber-500 pointer-events-none" />}
     </div>
@@ -109,7 +129,6 @@ export default function AdminFinance({ finalized }: { finalized: WorkEntry[] }) 
   const [year, setYear] = useState(thisYear);
   const [rows, setRows] = useState<FinanceMonthRow[]>([]);
   const [loans, setLoans] = useState<Loan[]>([]);
-  const [openings, setOpenings] = useState<Record<number, number | null>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(0);            // writes in flight
@@ -124,23 +143,18 @@ export default function AdminFinance({ finalized }: { finalized: WorkEntry[] }) 
     toastTimer.current = setTimeout(() => setToast(null), 3200);
   };
 
-  // This year plus the one before: January's estimates and the receivables
-  // carried in both look back into the previous year.
   useEffect(() => {
     let stale = false;
     setLoading(true);
     Promise.all([
-      supabase.from(MONTHS_TABLE).select("*").in("year", [year - 1, year]),
+      supabase.from(MONTHS_TABLE).select("*").eq("year", year),
       supabase.from(LOANS_TABLE).select("*").order("sort"),
-      supabase.from(YEARS_TABLE).select("*").in("year", [year - 1, year]),
-    ]).then(([m, l, y]) => {
+    ]).then(([m, l]) => {
       if (stale) return;
-      const err = m.error ?? l.error ?? y.error;
+      const err = m.error ?? l.error;
       setLoadError(err ? err.message : "");
       setRows((m.data as FinanceMonthRow[]) ?? []);
       setLoans((l.data as Loan[]) ?? []);
-      setOpenings(Object.fromEntries(((y.data as { year: number; opening_receivable: number | null }[]) ?? [])
-        .map((r) => [r.year, r.opening_receivable])));
       setLoading(false);
     });
     return () => { stale = true; };
@@ -148,26 +162,12 @@ export default function AdminFinance({ finalized }: { finalized: WorkEntry[] }) 
 
   const appRevenue = useMemo(() => appRevenueByMonth(finalized), [finalized]);
 
-  // Receivables carried in: typed for the year, else last year's closing balance.
-  const openingDefault = useMemo(() => {
-    if (!rows.some((r) => r.year === year - 1)) return 0;
-    return buildStatement({
-      year: year - 1, rows, loans, appRevenue, opening: Number(openings[year - 1] ?? 0), today,
-    }).projection.receivable;
-  }, [rows, loans, appRevenue, openings, year, today]);
-  const openingTyped = openings[year] != null;
-  const opening = openingTyped ? Number(openings[year]) : openingDefault;
-
   const st = useMemo(
-    () => buildStatement({ year, rows, loans, appRevenue, opening, today, overlay: whatIf ? overlay : {} }),
-    [year, rows, loans, appRevenue, opening, today, whatIf, overlay],
+    () => buildStatement({ year, rows, loans, appRevenue, overlay: whatIf ? overlay : {} }),
+    [year, rows, loans, appRevenue, whatIf, overlay],
   );
 
-  const years = useMemo(() => {
-    const ys = new Set<number>([thisYear - 1, thisYear, thisYear + 1, year]);
-    for (const r of rows) ys.add(r.year);
-    return [...ys].sort((a, b) => b - a);
-  }, [rows, thisYear, year]);
+  const years = [...new Set([thisYear - 1, thisYear, thisYear + 1, year])].sort((a, b) => b - a);
 
   /* ------------------------------------------------------------- saving */
 
@@ -199,16 +199,6 @@ export default function AdminFinance({ finalized }: { finalized: WorkEntry[] }) 
     write(
       () => supabase.from(MONTHS_TABLE).upsert({ year, month, [field]: value }, { onConflict: "year,month" }),
       () => setRows(before),
-    );
-  }
-
-  function commitOpening(value: number | null) {
-    if (whatIf) return flash("Turn off What-if to change the receivables carried in", "info");
-    const before = openings;
-    setOpenings((o) => ({ ...o, [year]: value }));
-    write(
-      () => supabase.from(YEARS_TABLE).upsert({ year, opening_receivable: value }, { onConflict: "year" }),
-      () => setOpenings(before),
     );
   }
 
@@ -253,45 +243,29 @@ export default function AdminFinance({ finalized }: { finalized: WorkEntry[] }) 
 
   /* --------------------------------------------------------------- view */
 
-  const th = "border border-slate-300 px-2 py-1.5 font-semibold";
-  const td = "border border-slate-200 px-1 py-0.5";
-  const calc = "border border-slate-200 px-2 py-1 text-right tabular-nums bg-slate-50/70";
-  const actualLabel = st.actualThrough === 0 ? "Actual so far" : `Actual · Jan–${MONTH_NAMES[st.actualThrough - 1].slice(0, 3)}`;
-  const nowMonth = year === thisYear ? Number(today.slice(5, 7)) : 0;
+  const th = "border border-slate-300 px-2 py-1.5 font-semibold";   // loans table
+  const line = "border border-slate-400";
+  const band = `${line} ${BAND} py-2 text-black font-semibold`;
+  const sub = `${line} px-1.5 pt-2 pb-1 text-left align-bottom font-medium leading-tight text-black`;
+  const cellIn = `${line} bg-white p-0`;
+  const calc = `${line} bg-white px-1.5 text-right tabular-nums`;
+  const tot = `${line} px-1.5 py-2 text-right tabular-nums`;
+  const range = enteredRange(st);
+  const over = range ? ` · ${range}` : "";
 
-  const input = (m: MonthCalc, field: EditField, cell: Cell, title?: string, flag?: boolean) => (
-    <td className={td}>
-      <NumCell cell={cell} cellKey={`${m.month}:${field}`} title={title} flag={flag}
-        onCommit={(v) => commitCell(m.month, field, v)} />
+  const input = (m: MonthCalc, field: EditField, cell: Cell, column: string, title?: string, opts: { flag?: boolean; blankZero?: boolean } = {}) => (
+    <td className={cellIn}>
+      <NumCell cell={cell} cellKey={`${m.month}:${field}`} title={title} label={`${MONTH_NAMES[m.month - 1]} ${column}`}
+        flag={opts.flag} blankZero={opts.blankZero} onCommit={(v) => commitCell(m.month, field, v)} />
     </td>
   );
-  const sourceTitle = (c: Cell) =>
-    c.source === "estimate" ? "Estimate — average of the last three entered months. Type the real figure to replace it."
-    : c.source === "whatif" ? "What-if value — not saved. Clear the box to go back."
-    : undefined;
+  const whatIfTitle = (c: Cell) => (c.source === "whatif" ? "What-if value — not saved. Clear the box to go back." : undefined);
 
-  const totalsRow = (label: string, t: Totals, cls: string, hint: string) => (
-    <tr className={`font-semibold ${cls}`} title={hint}>
-      <td className="border border-slate-300 px-2 py-1.5 text-left whitespace-nowrap">{label}</td>
-      {[t.revenue, t.opex, t.salaries, t.visa, t.totalExpenses].map((v, i) => (
-        <td key={i} className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{money(v)}</td>
-      ))}
-      <td className={`border border-slate-300 px-2 py-1.5 text-right tabular-nums ${neg(t.profit)}`}>{money(t.profit)}</td>
-      <td className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{pct(t.margin)}</td>
-      {[t.received, t.emis, t.other_payments].map((v, i) => (
-        <td key={i} className="border border-slate-300 px-2 py-1.5 text-right tabular-nums">{money(v)}</td>
-      ))}
-      <td className={`border border-slate-300 px-2 py-1.5 text-right tabular-nums ${neg(t.netCash)}`}>{money(t.netCash)}</td>
-      <td className={`border border-slate-300 px-2 py-1.5 text-right tabular-nums ${neg(t.cumCash)}`}>{money(t.cumCash)}</td>
-      <td className={`border border-slate-300 px-2 py-1.5 text-right tabular-nums ${neg(t.receivable)}`}>{money(t.receivable)}</td>
-    </tr>
-  );
-
-  const headline: [string, number, string][] = [
-    [st.actualThrough ? `Profit · Jan–${MONTH_NAMES[st.actualThrough - 1].slice(0, 3)}` : "Profit so far", st.actual.profit, "Revenue − operating − salaries − visa, for the months fully entered"],
-    ["Net cash so far", st.actual.netCash, "Payments received − all payments out (expenses, EMIs, other), for the months fully entered"],
-    ["Still to collect", st.actual.receivable, "What clients owe the company at the end of the last fully entered month"],
-    ["Full-year profit (projected)", st.projection.profit, "Entered months + estimates for the rest of the year"],
+  const headline: [string, string, number, string][] = [
+    [`Revenue invoiced${over}`, "", st.total.revenue, "Invoices raised in the months that have figures"],
+    [`Total expenses${over}`, "", st.total.totalExpenses, "Operating + salaries + visa"],
+    [`Profit${over}`, st.total.margin == null ? "" : `margin ${pct(st.total.margin)}`, st.total.profit, "Revenue − total expenses"],
+    [`Net cash${over}`, "", st.total.netCash, "Payments received − total expenses − loan EMIs − other payments"],
   ];
 
   return (
@@ -302,7 +276,7 @@ export default function AdminFinance({ finalized }: { finalized: WorkEntry[] }) 
       <div className="bg-white rounded-2xl shadow-sm px-4 py-3 flex flex-wrap items-center gap-3">
         <div>
           <div className="font-bold text-brand-ink text-lg leading-tight">Monthly Financial Performance</div>
-          <div className="text-xs text-slate-500">Click any figure to type. Grey = estimate until the real number is entered.</div>
+          <div className="text-xs text-slate-500">Click any figure to type. A month stays blank until its figures are typed.</div>
         </div>
         <select aria-label="Year" value={year} onChange={(e) => { setOverlay({}); setYear(Number(e.target.value)); }}
           className="border border-brand-blue rounded-lg px-2.5 py-1.5 text-sm bg-white text-brand-blueDark font-semibold">
@@ -341,99 +315,112 @@ export default function AdminFinance({ finalized }: { finalized: WorkEntry[] }) 
 
       {/* Headline numbers */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {headline.map(([label, v, hint]) => (
+        {headline.map(([label, note, v, hint]) => (
           <div key={label} title={hint} className="bg-white rounded-xl border border-slate-200/70 shadow-sm px-4 py-2.5">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-slate-500">{label}</div>
-            <div className={`text-xl font-extrabold tabular-nums ${v < 0 ? "text-red-600" : "text-brand-ink"}`}>AED {money(v)}</div>
+            <div className={`text-xl font-extrabold tabular-nums ${v < 0 ? "text-red-600" : "text-brand-ink"}`}>
+              AED {money(v)}
+              {note && <span className="ml-2 text-xs font-semibold text-slate-500">{note}</span>}
+            </div>
           </div>
         ))}
       </div>
 
-      {/* Statement */}
+      {/* Statement — the owners' sheet */}
       <div className="bg-white rounded-2xl shadow-sm p-3 md:p-4">
         <div className="overflow-x-auto">
-          <table className={`w-full min-w-[1220px] border-collapse text-[13px] ${loading ? "opacity-50" : ""}`}>
+          <table className={`w-full min-w-[1360px] table-fixed border-collapse text-[12.5px] ${loading ? "opacity-50" : ""}`}>
+            <colgroup>
+              {WIDTHS.map((w, i) => <col key={i} style={{ width: `${(w / WIDTH_SUM) * 100}%` }} />)}
+            </colgroup>
             <thead>
-              <tr>
-                <th colSpan={14} className="border border-slate-300 bg-amber-400 text-brand-ink text-lg font-bold tracking-wide py-1.5">
-                  MONTHLY FINANCIAL PERFORMANCE STATEMENT – {year}
-                </th>
+              <tr className="text-[21px] leading-none">
+                <th className={`${band} px-1.5 text-left`}>{year}</th>
+                <th colSpan={7} className={band}>PROFIT</th>
+                <th className={`${line} ${GAP_BLUE}`} aria-hidden="true" />
+                <th colSpan={5} className={band}>CASH</th>
+                <th className={`${line} ${GAP_RED}`} aria-hidden="true" />
+                <th colSpan={2} className={band}>RECEIVABLES</th>
               </tr>
-              <tr className="text-xs uppercase tracking-wide">
-                <th className="border border-slate-300 bg-white" />
-                <th colSpan={7} className={`${th} bg-green-200`}>Profit — what was earned</th>
-                <th colSpan={5} className={`${th} bg-orange-200`}>Cash — what moved through the bank</th>
-                <th className={`${th} bg-rose-200`}>Receivables</th>
-              </tr>
-              <tr className="bg-slate-50 text-xs">
-                <th className={`${th} text-left w-28`}>Month</th>
-                <th className={th} title="Invoices raised in the month">Revenue invoiced</th>
-                <th className={th} title="Running costs other than salaries and visas">Operating expenses</th>
-                <th className={th}>Salaries</th>
-                <th className={th} title="Manpower visa costs paid in the month">Visa costs</th>
-                <th className={`${th} bg-slate-100`} title="Operating + salaries + visa">Total expenses</th>
-                <th className={`${th} bg-slate-100`} title="Revenue − total expenses">Profit</th>
-                <th className={`${th} bg-slate-100`} title="Profit ÷ revenue">Margin</th>
-                <th className={th} title="Money that reached the bank in the month (may be for earlier invoices)">Payments received</th>
-                <th className={th} title="From the loans list below. Type a figure only if the month was different.">Loan EMIs</th>
-                <th className={th} title="Any other payment out — purchases, deposits, one-offs">Other payments</th>
-                <th className={`${th} bg-slate-100`} title="Payments received − total expenses − loan EMIs − other payments">Net cash</th>
-                <th className={`${th} bg-slate-100`} title="Net cash added up from January">Cumulative cash</th>
-                <th className={`${th} bg-slate-100`} title="Carried in + invoiced − received, running. Positive = clients owe the company.">Still to collect</th>
+              <tr className="text-xs">
+                <th className={`${sub} ${HEAD_PROFIT}`}>Month</th>
+                <th className={`${sub} ${HEAD_PROFIT}`} title="Invoices raised in the month">Revenue invoiced</th>
+                <th className={`${sub} ${HEAD_PROFIT}`} title="Running costs other than salaries and visas">Operating expenses</th>
+                <th className={`${sub} ${HEAD_PROFIT}`}>Salaries</th>
+                <th className={`${sub} ${HEAD_PROFIT}`} title="Manpower visa costs paid in the month">Visa costs</th>
+                <th className={`${sub} ${HEAD_PROFIT}`} title="Operating + salaries + visa">Total expenses</th>
+                <th className={`${sub} ${HEAD_PROFIT}`} title="Revenue − total expenses">Profit</th>
+                <th className={`${sub} ${HEAD_PROFIT}`} title="Profit ÷ revenue">Margin&nbsp;%</th>
+                <th className={`${line} ${GAP_BLUE}`} aria-hidden="true" />
+                <th className={`${sub} ${HEAD_CASH}`} title="Money that reached the bank in the month (may be for earlier invoices)">Payments received</th>
+                <th className={`${sub} ${HEAD_CASH}`} title="From the loans list below. Type a figure only if the month was different.">Loan EMIs</th>
+                <th className={`${sub} ${HEAD_CASH}`} title="Any other payment out — purchases, deposits, one-offs">Other payments</th>
+                <th className={`${sub} ${HEAD_CASH}`} title="Payments received − total expenses − loan EMIs − other payments">Net cash</th>
+                <th className={`${sub} ${HEAD_CASH}`} title="Net cash added up from January">Cumulative cash</th>
+                <th className={`${line} ${GAP_RED}`} aria-hidden="true" />
+                <th className={`${sub} ${HEAD_RECV}`}>Still to collect</th>
+                <th className={`${sub} ${HEAD_RECV}`}>Status</th>
               </tr>
             </thead>
             <tbody>
               {st.months.map((m) => {
-                const soft = m.complete ? "" : "italic text-slate-500";
-                const emiFlag = m.emis.source === "typed" && Math.abs(m.emis.value - m.emis.auto) > 0.004;
+                const emiFlag = m.emis.source === "typed" && Math.abs((m.emis.value ?? 0) - m.emis.auto) > 0.004;
+                const show = (v: string) => (m.entered ? v : "");
                 return (
-                  <tr key={m.month} className={m.month === nowMonth ? "bg-sky-50/60" : ""}>
-                    <td className={`border border-slate-200 px-2 py-1 whitespace-nowrap ${m.complete ? "font-medium" : "text-slate-500"}`}>
-                      {MONTH_NAMES[m.month - 1]}
-                      {m.month === nowMonth && <span className="ml-1 text-[10px] text-sky-600 font-semibold">now</span>}
-                    </td>
-                    {input(m, "revenue", m.revenue,
-                      m.revenue.source === "app" ? "From the app's finalized work for this month. Type the invoiced amount to replace it."
-                      : m.appRevenue != null && m.revenue.source === "typed" ? `Typed. The app's finalized work this month: AED ${money(m.appRevenue)}`
-                      : sourceTitle(m.revenue))}
-                    {input(m, "opex", m.opex, sourceTitle(m.opex))}
-                    {input(m, "salaries", m.salaries, sourceTitle(m.salaries))}
-                    {input(m, "visa", m.visa, sourceTitle(m.visa))}
-                    <td className={`${calc} ${soft}`}>{money(m.totalExpenses)}</td>
-                    <td className={`${calc} font-semibold ${soft} ${neg(m.profit)}`}>{money(m.profit)}</td>
-                    <td className={`${calc} ${soft}`}>{pct(m.margin)}</td>
-                    {input(m, "received", m.received, sourceTitle(m.received))}
-                    {input(m, "emi_override", m.emis,
+                  <tr key={m.month}>
+                    <td className={`${line} bg-white px-1.5 whitespace-nowrap text-black`}>{MONTH_NAMES[m.month - 1]}</td>
+                    {input(m, "revenue", m.revenue, "Revenue invoiced",
+                      whatIfTitle(m.revenue) ?? (m.appRevenue != null ? `The app's finalized work this month: AED ${money(m.appRevenue)}` : undefined))}
+                    {input(m, "opex", m.opex, "Operating expenses", whatIfTitle(m.opex))}
+                    {input(m, "salaries", m.salaries, "Salaries", whatIfTitle(m.salaries))}
+                    {input(m, "visa", m.visa, "Visa costs", whatIfTitle(m.visa))}
+                    <td className={calc}>{show(money(m.totalExpenses))}</td>
+                    <td className={`${calc} ${neg(m.profit)}`}>{show(money(m.profit))}</td>
+                    <td className={`${calc} ${neg(m.profit)}`}>{show(pct(m.margin))}</td>
+                    <td className={`${line} ${GAP_BLUE}`} />
+                    {input(m, "received", m.received, "Payments received", whatIfTitle(m.received))}
+                    {input(m, "emi_override", m.emis, "Loan EMIs",
                       emiFlag ? `Typed for this month. The loans list says AED ${money(m.emis.auto)} — clear the box to use it.`
                       : m.emis.source === "auto" ? "From the loans list. Type a figure only if this month was different."
-                      : sourceTitle(m.emis), emiFlag)}
-                    {input(m, "other_payments", m.other_payments, sourceTitle(m.other_payments))}
-                    <td className={`${calc} font-semibold ${soft} ${neg(m.netCash)}`}>{money(m.netCash)}</td>
-                    <td className={`${calc} ${soft} ${neg(m.cumCash)}`}>{money(m.cumCash)}</td>
-                    <td className={`${calc} font-semibold ${soft} ${neg(m.receivable)}`}>{money(m.receivable)}</td>
+                      : m.emis.source === "empty" ? `Filled from the loans list (AED ${money(m.emis.auto)}) once the month has figures.`
+                      : whatIfTitle(m.emis), { flag: emiFlag })}
+                    {input(m, "other_payments", m.other_payments, "Other payments", whatIfTitle(m.other_payments), { blankZero: true })}
+                    <td className={`${calc} ${neg(m.netCash)}`}>{show(money(m.netCash))}</td>
+                    <td className={`${calc} ${neg(m.cumCash)}`}>{show(money(m.cumCash))}</td>
+                    <td className={`${line} ${GAP_RED}`} />
+                    {/* The owners' own columns — left empty on purpose. */}
+                    <td className={`${line} bg-white`} />
+                    <td className={`${line} bg-white`} />
                   </tr>
                 );
               })}
             </tbody>
             <tfoot>
-              {st.actualThrough > 0 && totalsRow(actualLabel, st.actual, "bg-slate-100", "Only the months where every figure has been entered")}
-              {totalsRow("Full-year projection", st.projection, "bg-amber-50", "All twelve months: entered figures plus estimates")}
+              <tr className={`${TOTAL} text-black font-semibold`} title="The months that have figures">
+                <td className={`${line} px-1.5 py-2 whitespace-nowrap`}>TOTAL (full year)</td>
+                {[st.total.revenue, st.total.opex, st.total.salaries, st.total.visa, st.total.totalExpenses].map((v, i) => (
+                  <td key={i} className={tot}>{money(v)}</td>
+                ))}
+                <td className={`${tot} ${neg(st.total.profit)}`}>{money(st.total.profit)}</td>
+                <td className={`${tot} ${neg(st.total.profit)}`}>{pct(st.total.margin)}</td>
+                <td className={`${line} ${GAP_BLUE}`} />
+                <td className={tot}>{money(st.total.received)}</td>
+                <td className={tot}>{money(st.total.emis)}</td>
+                <td className={tot}>{st.total.other_payments ? money(st.total.other_payments) : ""}</td>
+                <td className={`${tot} ${neg(st.total.netCash)}`}>{money(st.total.netCash)}</td>
+                <td className={`${tot} ${neg(st.total.cumCash)}`}>{money(st.total.cumCash)}</td>
+                <td className={`${line} ${GAP_RED}`} />
+                <td className={line} />
+                <td className={line} />
+              </tr>
             </tfoot>
           </table>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600">
-          <label className="flex items-center gap-2">
-            <span className="font-semibold">Receivables carried in (1 Jan {year})</span>
-            <span className="w-32 border border-slate-200 rounded-lg">
-              <NumCell cell={{ value: opening, source: openingTyped ? "typed" : "estimate" }} cellKey="0:opening"
-                title={openingTyped ? "What clients owed at the start of the year" : "Taken from last year's closing balance (0 if none). Type the real figure."}
-                onCommit={commitOpening} />
-            </span>
-          </label>
-          <span><b className="text-brand-ink">Black</b> = typed</span>
-          <span><b className="text-blue-700">Blue</b> = from the app's finalized work</span>
-          <span><i className="text-slate-400">Grey italic</i> = estimate (average of the last 3 entered months)</span>
+        <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-600">
+          <span>An empty cell counts as zero.</span>
+          <span>A month with nothing typed stays blank and is left out of the total.</span>
+          <span>Loan EMIs come from the loans list below.</span>
           <span className="inline-flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-500" /> EMI typed differently from the loans list</span>
           <span>Clear a box to remove what you typed.</span>
         </div>
