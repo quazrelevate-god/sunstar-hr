@@ -13,9 +13,11 @@ import { Toast } from "../components/Toast";
 import type { ToastKind } from "../components/Toast";
 import { Logo } from "../components/Logo";
 import { FullEditModal } from "../components/FullEditModal";
+import AdminWorkerForm from "./AdminWorkerForm";
+import { entryTitle } from "../lib/clientFields";
 
-type Tab = "queue" | "finalized" | "daily" | "employees" | "finance";
-const TABS: Tab[] = ["queue", "finalized", "daily", "employees", ...(FINANCE_FEATURES ? ["finance" as const] : [])];
+type Tab = "queue" | "finalized" | "daily" | "employees" | "form" | "finance";
+const TABS: Tab[] = ["queue", "finalized", "daily", "employees", "form", ...(FINANCE_FEATURES ? ["finance" as const] : [])];
 type QFilter = "ALL" | EntryState;
 
 export default function AdminDashboard() {
@@ -159,6 +161,7 @@ export default function AdminDashboard() {
                  : t === "finalized" ? "Finalized Entries"
                  : t === "daily" ? "Daily Ratio"
                  : t === "finance" ? "Finance"
+                 : t === "form" ? "Worker Form"
                  : "Employees"}
               </button>
             ))}
@@ -175,6 +178,7 @@ export default function AdminDashboard() {
         )}
         {tab === "finalized" && <AdminFinalized finalized={finalized} allRows={rows} />}
         {tab === "daily" && <AdminDailyRatio finalized={finalized} allRows={rows} />}
+        {tab === "form" && <AdminWorkerForm allRows={rows} />}
         {FINANCE_FEATURES && tab === "finance" && <AdminFinance finalized={finalized} />}
       </main>
     </div>
@@ -222,7 +226,7 @@ function QueuePanel({
     const { error } = await supabase.from("sunstar_work_entries").delete().eq("id", row.id!);
     setConfirmDel(null);
     if (error) return flash(error.message, "error");
-    flash(`Deleted Villa ${row.villa}`, "success");
+    flash(`Deleted ${entryTitle(row)}`, "success");
     reload();
   }
 
@@ -264,7 +268,7 @@ function QueuePanel({
               <div className="flex items-start gap-4">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <div className="font-bold text-brand-ink">Villa {r.villa}</div>
+                    <div className="font-bold text-brand-ink">{entryTitle(r)}</div>
                     <div className="text-gray-500 text-sm">
                       · {r.cluster}{r.phase ? ` · ${r.phase}` : ""} · {r.bedroom_type} · {r.floor_type}
                     </div>
@@ -327,7 +331,7 @@ function QueuePanel({
       )}
       {confirmDel && (
         <Modal onClose={() => setConfirmDel(null)}>
-          <div className="text-lg font-bold text-brand-ink mb-2">Delete Villa {confirmDel.villa}?</div>
+          <div className="text-lg font-bold text-brand-ink mb-2">Delete {entryTitle(confirmDel)}?</div>
           <div className="text-sm text-gray-600 mb-5">
             This entry will vanish from all portals. This cannot be undone.
           </div>
@@ -475,7 +479,7 @@ function PriceModal({
 
   return (
     <Modal onClose={requestClose}>
-      <div className="text-lg font-bold text-brand-ink mb-1">Set Price — Villa {row.villa}</div>
+      <div className="text-lg font-bold text-brand-ink mb-1">Set Price — {entryTitle(row)}</div>
       <div className="text-xs text-gray-500 mb-4">
         {row.description} · {row.client}{row.hours != null ? ` · Actual ${row.hours}h` : ""}
         {manpower && (

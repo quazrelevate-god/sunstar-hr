@@ -3,6 +3,8 @@ import { useAuth } from "../lib/auth";
 import { supabase, POINT_FIELDS, LIGHT_FIELDS, COUNT_FIELDS } from "../lib/supabase";
 import type { WorkEntry } from "../lib/supabase";
 import { fetchAll, fetchEntry, todayDubai, timeWarnings, maxHours } from "../lib/data";
+import { entryTitle, fieldsKey, setupFor, useClientFields } from "../lib/clientFields";
+import type { ClientFields } from "../lib/clientFields";
 import { Toast } from "../components/Toast";
 import type { ToastKind } from "../components/Toast";
 import { StateBadge, relativeAgo } from "../components/StateBadge";
@@ -113,6 +115,8 @@ export default function EmployeeEntry() {
   const [tab, setTab] = useState<Tab>("queue");
   const [toast, setToast] = useState<{ msg: string; kind: ToastKind } | null>(null);
   const [suggestions, setSuggestions] = useState<SuggestionMap>({});
+  // Which boxes each client needs filled (shown in red), and what the client calls them.
+  const clientFields = useClientFields();
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flash = (msg: string, kind: ToastKind = "info") => {
     setToast({ msg, kind });
@@ -236,8 +240,8 @@ export default function EmployeeEntry() {
 
       <main className="max-w-6xl mx-auto p-4 md:p-6">
         {tab === "queue"
-          ? <QueueTab flash={flash} />
-          : <NewEntryTab flash={flash} onDone={() => setTab("queue")} suggestions={suggestions} />}
+          ? <QueueTab flash={flash} clientFields={clientFields} />
+          : <NewEntryTab flash={flash} onDone={() => setTab("queue")} suggestions={suggestions} clientFields={clientFields} />}
       </main>
     </div>
   );
@@ -246,7 +250,7 @@ export default function EmployeeEntry() {
 /* ==============================
    QUEUE TAB
    ============================== */
-function QueueTab({ flash }: { flash: (m: string, k?: ToastKind) => void }) {
+function QueueTab({ flash, clientFields }: { flash: (m: string, k?: ToastKind) => void; clientFields: ClientFields[] }) {
   const { employee } = useAuth();
   const [rows, setRows] = useState<WorkEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -373,6 +377,7 @@ function QueueTab({ flash }: { flash: (m: string, k?: ToastKind) => void }) {
         <QueueRow
           key={r.id}
           row={r}
+          clientFields={clientFields}
           open={openId === r.id}
           onToggle={() => setOpenId(openId === r.id ? null : r.id!)}
           onDelete={() => del(r.id!)}
@@ -390,6 +395,7 @@ function QueueTab({ flash }: { flash: (m: string, k?: ToastKind) => void }) {
 
 function QueueRow({
   row,
+  clientFields,
   open,
   onToggle,
   onDelete,
@@ -397,6 +403,7 @@ function QueueRow({
   flash,
 }: {
   row: WorkEntry;
+  clientFields: ClientFields[];
   open: boolean;
   onToggle: () => void;
   onDelete: () => void;
@@ -419,15 +426,22 @@ function QueueRow({
   });
   const [saving, setSaving] = useState(false);
 
+  // The counts this client needs (red on the owners' sheet) sit on top, in
+  // red; the rest stay in the two foldable sections below.
+  const setup = setupFor(clientFields, row.client);
+  const redCounts = COUNT_FIELDS.filter((f) => setup.red(f.key as string));
+  const restPoints = POINT_FIELDS.filter((f) => !setup.red(f.key as string));
+  const restLights = LIGHT_FIELDS.filter((f) => !setup.red(f.key as string));
+
   // Point Counts / Light Types can be folded away to save screen space. The
   // last choice is remembered on this device; a section that already holds
   // typed values (restored draft) always opens so nothing is hidden by surprise.
   const filledIn = (fields: typeof COUNT_FIELDS) => fields.filter((f) => points[f.key as string]).length;
   const [pointsOpen, togglePoints] = useRememberedOpen(
-    "sunstar-emp-points-open", POINT_FIELDS.some((f) => draft?.points?.[f.key as string]),
+    "sunstar-emp-points-open", restPoints.some((f) => draft?.points?.[f.key as string]),
   );
   const [lightsOpen, toggleLights] = useRememberedOpen(
-    "sunstar-emp-lights-open", LIGHT_FIELDS.some((f) => draft?.points?.[f.key as string]),
+    "sunstar-emp-lights-open", restLights.some((f) => draft?.points?.[f.key as string]),
   );
 
   // Only persist a draft after the worker actually TYPED something. The form
@@ -485,6 +499,13 @@ function QueueRow({
     onFilled();
   }
 
+  // Summary line: only what was actually entered (a manpower job has no villa,
+  // bedroom or floor), and the description once — not again when it is the heading.
+  const said = (v: unknown) => (v ?? "").toString().trim();
+  const place = [row.cluster, row.phase].map(said).filter(Boolean);
+  const about = [said(row.villa) ? row.description : "", row.bedroom_type, row.floor_type].map(said).filter(Boolean);
+  const countGrid = redCounts.length > 4 ? "grid-cols-3 sm:grid-cols-4 md:grid-cols-6" : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4";
+
   return (
     <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
       {/* Row summary — stacks on mobile so the summary never collides with the buttons */}
@@ -492,13 +513,13 @@ function QueueRow({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <div className="font-bold text-brand-ink text-base">
-              Villa {row.villa}
-              <span className="text-gray-400 font-normal"> · {row.cluster}{row.phase ? ` · ${row.phase}` : ""}</span>
+              {entryTitle(row, setup)}
+              <span className="text-gray-400 font-normal">{place.map((p) => ` · ${p}`).join("")}</span>
             </div>
             <StateBadge state={row.state} />
           </div>
           <div className="text-sm text-gray-500 mt-0.5 break-words">
-            {row.description} · {row.bedroom_type} · {row.floor_type} · Client: {row.client || "—"}
+            {[...about, `Client: ${row.client || "—"}`].join(" · ")}
             {row.apartment_number ? ` · Apt ${row.apartment_number}` : ""}
           </div>
           <div className="text-xs text-gray-400 mt-1 flex gap-3 flex-wrap">
@@ -546,32 +567,55 @@ function QueueRow({
                 className="w-full border rounded-lg px-3 py-3 text-base" />
             </Field>
           </div>
-          <FoldSection title="Point Counts" open={pointsOpen} onToggle={togglePoints} filled={filledIn(POINT_FIELDS)}>
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3">
-              {POINT_FIELDS.map((p) => (
-                <NumField
-                  key={p.key as string}
-                  label={p.label}
-                  v={points[p.key as string] ?? 0}
-                  on={(v) => setPt(p.key as string, v)}
-                  decimal={p.decimal}
-                />
-              ))}
+          {redCounts.length > 0 && (
+            <div>
+              <div className="text-xs font-bold text-red-600 mb-2">Fill for this client</div>
+              <div className={`grid ${countGrid} gap-3`}>
+                {redCounts.map((p) => (
+                  <NumField
+                    red
+                    key={p.key as string}
+                    label={setup.label(p.key as string, p.label)}
+                    v={points[p.key as string] ?? 0}
+                    on={(v) => setPt(p.key as string, v)}
+                    decimal={p.decimal}
+                  />
+                ))}
+              </div>
             </div>
-          </FoldSection>
-          <FoldSection title="Light Types" open={lightsOpen} onToggle={toggleLights} filled={filledIn(LIGHT_FIELDS)}>
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3">
-              {LIGHT_FIELDS.map((p) => (
-                <NumField
-                  key={p.key as string}
-                  label={p.label}
-                  v={points[p.key as string] ?? 0}
-                  on={(v) => setPt(p.key as string, v)}
-                  decimal={p.decimal}
-                />
-              ))}
-            </div>
-          </FoldSection>
+          )}
+          {restPoints.length > 0 && (
+            <FoldSection title={restPoints.length < POINT_FIELDS.length ? "Other point counts" : "Point Counts"}
+              open={pointsOpen} onToggle={togglePoints} filled={filledIn(restPoints)}>
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3">
+                {restPoints.map((p) => (
+                  <NumField
+                    key={p.key as string}
+                    label={setup.label(p.key as string, p.label)}
+                    v={points[p.key as string] ?? 0}
+                    on={(v) => setPt(p.key as string, v)}
+                    decimal={p.decimal}
+                  />
+                ))}
+              </div>
+            </FoldSection>
+          )}
+          {restLights.length > 0 && (
+            <FoldSection title={restLights.length < LIGHT_FIELDS.length ? "Other light types" : "Light Types"}
+              open={lightsOpen} onToggle={toggleLights} filled={filledIn(restLights)}>
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3">
+                {restLights.map((p) => (
+                  <NumField
+                    key={p.key as string}
+                    label={setup.label(p.key as string, p.label)}
+                    v={points[p.key as string] ?? 0}
+                    on={(v) => setPt(p.key as string, v)}
+                    decimal={p.decimal}
+                  />
+                ))}
+              </div>
+            </FoldSection>
+          )}
           <div className="text-xs text-gray-500">
             End date is stamped automatically when you submit.
           </div>
@@ -592,11 +636,12 @@ function QueueRow({
    NEW ENTRY TAB (morning form)
    ============================== */
 function NewEntryTab({
-  flash, onDone, suggestions,
+  flash, onDone, suggestions, clientFields,
 }: {
   flash: (m: string, k?: ToastKind) => void;
   onDone: () => void;
   suggestions: SuggestionMap;
+  clientFields: ClientFields[];
 }) {
   const { employee } = useAuth();
   const uid = employee?.id ?? null;
@@ -604,6 +649,8 @@ function NewEntryTab({
   /** True while Cluster / Villa / Client / Description still show the last entry's values. */
   const [prefilled, setPrefilled] = useState<boolean>(() => !!readSticky(uid));
   const [saving, setSaving] = useState(false);
+  /** The last entry's values the form opened with (see `setClient`). */
+  const carried = useRef<Sticky>(readSticky(uid) ?? {});
 
   // First time on this device (nothing remembered yet): take the four fields
   // from this employee's latest entry they can still read, unless they have
@@ -619,7 +666,11 @@ function NewEntryTab({
         const last: Sticky = {};
         for (const k of STICKY) if ((row[k] ?? "").toString().trim()) last[k] = (row[k] ?? "").toString().trim();
         if (!Object.keys(last).length) return;
-        setForm((f) => (STICKY.some((k) => (f[k] ?? "").toString().trim()) ? f : { ...f, ...last }));
+        setForm((f) => {
+          if (STICKY.some((k) => (f[k] ?? "").toString().trim())) return f;
+          carried.current = last;
+          return { ...f, ...last };
+        });
         setPrefilled(true);
       });
     return () => { stale = true; };
@@ -627,6 +678,33 @@ function NewEntryTab({
 
   function set<K extends keyof WorkEntry>(k: K, v: WorkEntry[K]) {
     setForm((f) => ({ ...f, [k]: v }));
+  }
+
+  // The boxes this client needs (red), and the client's own names for them.
+  // Follows the Client box as it is typed.
+  const setup = setupFor(clientFields, form.client);
+
+  /** Changing the client. The form opens with yesterday's Cluster, Villa and
+   *  Description; when the worker picks a DIFFERENT client that does not use
+   *  one of them (not red — a manpower client has no villa), that leftover is
+   *  emptied so it cannot be saved on the new client's job unnoticed. Only a
+   *  value the worker has not touched is emptied, and it comes back if they
+   *  return to the client it belongs to. */
+  function setClient(v: string) {
+    setForm((f) => {
+      const next = { ...f, client: v };
+      const was = carried.current;
+      const same = fieldsKey(v) === fieldsKey(was.client);
+      const s = setupFor(clientFields, v);
+      for (const k of ["cluster", "villa", "description"] as const) {
+        const mine = (was[k] ?? "").trim();
+        if (!mine) continue;
+        const now = (f[k] ?? "").toString().trim();
+        if (same) { if (!now) next[k] = mine; }
+        else if (s.active && !s.red(k) && now === mine) next[k] = "";
+      }
+      return next;
+    });
   }
 
   /** Ref-based lock: prevents a rapid double-tap from firing two inserts before
@@ -640,8 +718,10 @@ function NewEntryTab({
   async function submit() {
     if (submitting.current) return;
     // Only Villa and Check-in are required (owner, 2026-11-25): Client,
-    // Description and Total Manpower may be left blank.
-    if (!form.villa?.trim()) return flash("Villa is required", "error");
+    // Description and Total Manpower may be left blank. Villa itself is not
+    // asked of a client whose red boxes leave it out — manpower supply has no
+    // villa (owner, 2026-12-20).
+    if (setup.villaRequired && !form.villa?.trim()) return flash(`${setup.label("villa", "Villa")} is required`, "error");
     if (!form.check_in_time) return flash("Check-in time is required", "error");
     const warn = timeWarnings(form);
     if (warn.length && !confirm(`${warn.join(". ")}.\n\nIs this correct (for example a night shift)?`)) return;
@@ -658,8 +738,10 @@ function NewEntryTab({
       // logged" mistake seen in production. User can still confirm to proceed.
       // Uses a server function because employees can't read FINALIZED rows
       // (prices are admin-only) — the function answers state+hours only.
-      const villa = form.villa.trim();
+      const villa = (form.villa ?? "").trim();
       const client = (form.client ?? "").trim();
+      const description = (form.description ?? "").trim();
+      const title = entryTitle({ villa, description, client }, setup);
       const startDate = form.start_date || todayDubai();
       type DupRow = { id: string; state: string; hours: number | null };
       let dups: DupRow[] | null = null;
@@ -694,8 +776,10 @@ function NewEntryTab({
         const lines = dups.map((d) =>
           `• ${stateLabel(d.state)}${d.hours != null ? ` · actual ${d.hours}h` : ""}`
         ).join("\n");
+        // Without a villa (manpower supply) the job is named by its description.
+        const what = villa ? title : description || "An entry";
         const okDup = confirm(
-          `Villa ${villa}${client ? ` for "${client}"` : ""} on ${startDate} already exists (${dups.length}):\n\n${lines}\n\nCreate ANOTHER entry anyway?`
+          `${what}${client ? ` for "${client}"` : ""} on ${startDate} already exists (${dups.length}):\n\n${lines}\n\nCreate ANOTHER entry anyway?`
         );
         if (!okDup) return;
       }
@@ -706,7 +790,7 @@ function NewEntryTab({
         phase: (form.phase ?? "").trim(),
         villa,
         bedroom_type: (form.bedroom_type ?? "").trim(),
-        description: (form.description ?? "").trim(),
+        description,
         floor_type: (form.floor_type ?? "").trim(),
         start_date: startDate,
         status: (form.status ?? "IN PROGRESS").trim() || "IN PROGRESS",
@@ -723,11 +807,12 @@ function NewEntryTab({
       };
       const { error } = await supabase.from("sunstar_work_entries").insert(payload);
       if (error) return flash(error.message, "error");
-      flash(`Queued · Villa ${villa}`, "success");
+      flash(`Queued · ${title}`, "success");
       // Next entry opens with the same Cluster, Villa, Client and Description
       // (they rarely change day to day); everything else starts blank.
       const last: Sticky = { cluster: payload.cluster, villa, client, description: payload.description };
       writeSticky(uid, last);
+      carried.current = readSticky(uid) ?? {};
       setForm(emptyNew(readSticky(uid)));
       setPrefilled(true);
       onDone();
@@ -737,8 +822,13 @@ function NewEntryTab({
     }
   }
 
-  const cx = (extra = "") =>
-    `w-full border rounded-xl px-4 py-3 text-base focus:outline-none focus:ring-4 focus:ring-brand-blue/30 focus:border-brand-blue ${extra}`;
+  const cx = (extra = "", red = false) =>
+    `w-full border rounded-xl px-4 py-3 text-base focus:outline-none focus:ring-4 ${red ? RED_BOX : "focus:ring-brand-blue/30 focus:border-brand-blue"} ${extra}`;
+  /** A box of this client's form: red when the client needs it filled. */
+  const box = (key: string, extra = "") => cx(extra, setup.red(key));
+  const name = (key: string, usual: string) => setup.label(key, usual);
+  /** The usual example suits the usual name only ("e.g. 101" under "Level" would mislead). */
+  const eg = (key: string, example: string) => (setup.renamed(key) ? "" : example);
 
   return (
     <div className="bg-white rounded-2xl md:rounded-3xl shadow-lg p-4 md:p-6 tap-lg">
@@ -749,9 +839,9 @@ function NewEntryTab({
         </div>
         {prefilled && STICKY.some((k) => (form[k] ?? "").toString().trim()) && (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-sky-50 border border-sky-100 px-3 py-2 text-xs md:text-sm text-sky-900">
-            <span>Cluster, Villa, Client and Description are filled from your last entry. Change them if today's job is different.</span>
+            <span>{name("cluster", "Cluster")}, {name("villa", "Villa")}, Client and Description are filled from your last entry. Change them if today's job is different.</span>
             <button type="button"
-              onClick={() => { setForm((f) => ({ ...f, cluster: "", villa: "", client: "", description: "" })); setPrefilled(false); }}
+              onClick={() => { carried.current = {}; setForm((f) => ({ ...f, cluster: "", villa: "", client: "", description: "" })); setPrefilled(false); }}
               className="font-semibold underline underline-offset-2 text-sky-800">Clear these four</button>
           </div>
         )}
@@ -759,50 +849,60 @@ function NewEntryTab({
 
       {/* Mobile-first grid: 1 column on phones, 2 on larger phones, 3 on tablet+ */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        <Field label="Cluster">
+        {/* Client comes first: it decides which boxes below are red. */}
+        <div className="sm:col-span-2 lg:col-span-3">
+          <Field label={name("client", "Client")} red={setup.red("client")}>
+            <SuggestInput value={form.client ?? ""} onChange={setClient}
+              className={box("client")} placeholder="Client / project" options={suggestions.client ?? []} />
+          </Field>
+          {setup.active && (
+            <div className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-red-600">
+              <span aria-hidden="true" className="inline-block w-2 h-2 rounded-full bg-red-500" />
+              Fill the red boxes for this client.
+            </div>
+          )}
+        </div>
+
+        <Field label={name("cluster", "Cluster")} red={setup.red("cluster")}>
           <SuggestInput value={form.cluster ?? ""} onChange={(v) => set("cluster", v)}
-            className={cx()} placeholder="e.g. V-14" options={suggestions.cluster ?? []} />
+            className={box("cluster")} placeholder={eg("cluster", "e.g. V-14")} options={suggestions.cluster ?? []} />
         </Field>
-        <Field label="Phase">
+        <Field label={name("phase", "Phase")} red={setup.red("phase")}>
           <SuggestInput value={form.phase ?? ""} onChange={(v) => set("phase", v)}
-            className={cx()} placeholder="e.g. PH-2" options={suggestions.phase ?? []} />
+            className={box("phase")} placeholder={eg("phase", "e.g. PH-2")} options={suggestions.phase ?? []} />
         </Field>
-        <Field label="Villa *">
+        <Field label={`${name("villa", "Villa")}${setup.villaRequired ? " *" : ""}`} red={setup.red("villa")}>
           <SuggestInput value={form.villa ?? ""} onChange={(v) => set("villa", v)}
-            className={cx()} placeholder="e.g. 101" options={suggestions.villa ?? []} />
+            className={box("villa")} placeholder={eg("villa", "e.g. 101")} options={suggestions.villa ?? []} />
         </Field>
 
-        <Field label="Bedroom">
+        <Field label={name("bedroom_type", "Bedroom")} red={setup.red("bedroom_type")}>
           <SuggestInput value={form.bedroom_type ?? ""} onChange={(v) => set("bedroom_type", v)}
-            className={cx()} placeholder="e.g. 3 BR" options={suggestions.bedroom_type ?? []} />
+            className={box("bedroom_type")} placeholder={eg("bedroom_type", "e.g. 3 BR")} options={suggestions.bedroom_type ?? []} />
         </Field>
-        <Field label="Floor">
+        <Field label={name("floor_type", "Floor")} red={setup.red("floor_type")}>
           <SuggestInput value={form.floor_type ?? ""} onChange={(v) => set("floor_type", v)}
-            className={cx()} placeholder="e.g. SOG" options={suggestions.floor_type ?? []} />
+            className={box("floor_type")} placeholder={eg("floor_type", "e.g. SOG")} options={suggestions.floor_type ?? []} />
         </Field>
-        <Field label="Description">
+        <Field label={name("description", "Description")} red={setup.red("description")}>
           <SuggestInput value={form.description ?? ""} onChange={(v) => set("description", v)}
-            className={cx()} placeholder="e.g. Slab Conduiting" options={suggestions.description ?? []} />
+            className={box("description")} placeholder={eg("description", "e.g. Slab Conduiting")} options={suggestions.description ?? []} />
         </Field>
 
-        <Field label="Client">
-          <SuggestInput value={form.client ?? ""} onChange={(v) => set("client", v)}
-            className={cx()} placeholder="Client / project" options={suggestions.client ?? []} />
-        </Field>
-        <Field label="Status">
+        <Field label={name("status", "Status")} red={setup.red("status")}>
           <SuggestInput value={form.status ?? ""} onChange={(v) => set("status", v)}
-            className={cx()} placeholder="e.g. IN PROGRESS"
+            className={box("status")} placeholder="e.g. IN PROGRESS"
             options={Array.from(new Set([...(suggestions.status ?? []), ...STATUS_OPTS]))} />
         </Field>
         <Field label="Start Date">
           <input type="date" value={form.start_date ?? ""} onChange={(e) => set("start_date", e.target.value)} className={cx()} />
         </Field>
 
-        <Field label="Apartment">
+        <Field label={name("apartment_number", "Apartment")} red={setup.red("apartment_number")}>
           <SuggestInput value={form.apartment_number ?? ""} onChange={(v) => set("apartment_number", v)}
-            className={cx()} placeholder="e.g. 12A (optional)" options={suggestions.apartment_number ?? []} />
+            className={box("apartment_number")} placeholder={eg("apartment_number", "e.g. 12A (optional)")} options={suggestions.apartment_number ?? []} />
         </Field>
-        <Field label="Total Manpower">
+        <Field label={name("total_manpower", "Total Manpower")} red={setup.red("total_manpower")}>
           <input
             type="text" inputMode="numeric" pattern="[0-9]*"
             value={form.total_manpower ?? ""}
@@ -810,7 +910,7 @@ function NewEntryTab({
               const raw = e.target.value.replace(/[^0-9]/g, "");
               set("total_manpower", raw ? parseInt(raw, 10) : null);
             }}
-            className={cx("font-semibold")}
+            className={box("total_manpower", "font-semibold")}
             placeholder="e.g. 4"
           />
         </Field>
@@ -820,7 +920,6 @@ function NewEntryTab({
         <Field label="Check-out">
           <input type="time" value={form.check_out_time ?? ""} onChange={(e) => set("check_out_time", e.target.value)} className={cx()} />
         </Field>
-        <div className="hidden lg:block" />
         <Field label="Break start">
           <input type="time" value={form.break_start_time ?? ""} onChange={(e) => set("break_start_time", e.target.value)} className={cx()} />
         </Field>
@@ -887,25 +986,30 @@ function FoldSection({ title, open, onToggle, filled, children }: {
     </div>
   );
 }
-/** Required fields (label ends in "*") get a bold, dark label so they stand out. */
-const labelCls = (label: string, size: string) =>
-  label.trim().endsWith("*") ? `${size} font-bold text-brand-ink` : `${size} font-semibold text-gray-500`;
+/** The red of a box the client needs filled (owners' sheet, 2026-12-20). */
+const RED_BOX = "border-red-400 bg-red-50 focus:ring-red-400/30 focus:border-red-500";
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+/** Required fields (label ends in "*") get a bold, dark label so they stand
+ *  out; a box the client needs filled gets a red one. */
+const labelCls = (label: string, size: string, red = false) =>
+  red ? `${size} font-bold text-red-600`
+  : label.trim().endsWith("*") ? `${size} font-bold text-brand-ink` : `${size} font-semibold text-gray-500`;
+
+function Field({ label, red, children }: { label: string; red?: boolean; children: React.ReactNode }) {
   return (
     <label className="block">
-      <div className={`${labelCls(label, "text-xs")} mb-1`}>{label}</div>
+      <div className={`${labelCls(label, "text-xs", red)} mb-1`}>{label}</div>
       {children}
     </label>
   );
 }
 
 function NumField({
-  label, v, on, decimal, required,
-}: { label: string; v: number | ""; on: (n: number) => void; decimal?: boolean; required?: boolean }) {
+  label, v, on, decimal, required, red,
+}: { label: string; v: number | ""; on: (n: number) => void; decimal?: boolean; required?: boolean; red?: boolean }) {
   return (
     <label className="block">
-      <div className={`${labelCls(label, "text-[11px]")} mb-1`}>{label}</div>
+      <div className={`${labelCls(label, "text-[11px]", red)} mb-1`}>{label}</div>
       <input
         type="number"
         inputMode={decimal ? "decimal" : "numeric"}
@@ -920,7 +1024,7 @@ function NumField({
           if (!Number.isFinite(n) || n < 0) return; // ignore negatives / junk
           on(n);
         }}
-        className="w-full border rounded-lg px-3 py-3 text-center text-base font-semibold focus:outline-none focus:ring-4 focus:ring-brand-blue/30 focus:border-brand-blue"
+        className={`w-full border rounded-lg px-3 py-3 text-center text-base font-semibold focus:outline-none focus:ring-4 ${red ? RED_BOX : "focus:ring-brand-blue/30 focus:border-brand-blue"}`}
       />
     </label>
   );

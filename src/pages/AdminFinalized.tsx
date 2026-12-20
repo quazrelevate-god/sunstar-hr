@@ -13,6 +13,7 @@ import { CompanyRatioPanel } from "../components/CompanyRatioPanel";
 import { Toast } from "../components/Toast";
 import type { ToastKind } from "../components/Toast";
 import { FullEditModal } from "../components/FullEditModal";
+import { entryTitle } from "../lib/clientFields";
 import { InvoiceModal } from "../components/InvoiceModal";
 
 /** Feature flag for the Invoice button + modal. Hidden 2026-10-23 while
@@ -195,7 +196,7 @@ export default function AdminFinalized({ finalized, allRows }: { finalized: Work
     if (error) return flash(error.message, "error");
     setConfirmDeleteRow(null);
     setOpenMenuId(null);
-    flash(`Deleted Villa ${r.villa}`, "success");
+    flash(`Deleted ${entryTitle(r)}`, "success");
   }
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flash = (msg: string, kind: ToastKind = "info") => {
@@ -571,7 +572,7 @@ export default function AdminFinalized({ finalized, allRows }: { finalized: Work
                 e.stopPropagation();
                 setOpenMenuId(openMenuId === r.id ? null : (r.id ?? null));
               }}
-              aria-label={`Row actions for Villa ${r.villa}`}
+              aria-label={`Row actions for ${entryTitle(r)}`}
               aria-haspopup="menu"
               aria-expanded={openMenuId === r.id}
               className="inline-flex items-center justify-center w-8 h-8 rounded-full text-gray-500 hover:bg-gray-100 hover:text-brand-ink"
@@ -1215,7 +1216,7 @@ export default function AdminFinalized({ finalized, allRows }: { finalized: Work
       {confirmDeleteRow && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={() => setConfirmDeleteRow(null)}>
           <div className="bg-white rounded-2xl shadow-xl p-6 max-w-md w-full" onClick={(e) => e.stopPropagation()}>
-            <div className="text-lg font-bold text-brand-ink mb-2">Delete Villa {confirmDeleteRow.villa}?</div>
+            <div className="text-lg font-bold text-brand-ink mb-2">Delete {entryTitle(confirmDeleteRow)}?</div>
             <div className="text-sm text-gray-600 mb-1">
               {confirmDeleteRow.description} · {confirmDeleteRow.client}
               {confirmDeleteRow.start_date ? ` · ${confirmDeleteRow.start_date}` : ""}

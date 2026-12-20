@@ -2,6 +2,7 @@ import { useState } from "react";
 import { supabase, POINT_FIELDS, LIGHT_FIELDS, COUNT_FIELDS } from "../lib/supabase";
 import type { WorkEntry } from "../lib/supabase";
 import { timeWarnings, maxHours } from "../lib/data";
+import { entryTitle, setupFor, useClientFields } from "../lib/clientFields";
 import type { ToastKind } from "./Toast";
 
 /**
@@ -22,6 +23,7 @@ export function FullEditModal({
 }) {
   const [f, setF] = useState<Partial<WorkEntry>>(() => ({ ...row }));
   const [saving, setSaving] = useState(false);
+  const clientFields = useClientFields();
 
   // Pricing helpers — NOT persisted to DB. They let the admin quickly arrive
   // at a Total price via two common billing shapes:
@@ -94,8 +96,12 @@ export function FullEditModal({
     onClose();
   }
 
+  // Villa is compulsory, except for a client whose red boxes leave it out
+  // (manpower supply has no villa) — the same rule as the worker's form.
+  const villaRequired = setupFor(clientFields, f.client).villaRequired;
+
   async function submit() {
-    if (!f.villa?.trim()) return flash("Villa is required", "error");
+    if (villaRequired && !f.villa?.trim()) return flash("Villa is required", "error");
     const nums: [string, unknown][] = [
       ["Actual hours", f.hours],
       ["Total manpower", f.total_manpower], ["Total price", f.total_price],
@@ -150,7 +156,7 @@ export function FullEditModal({
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
         <div className="p-6 border-b flex items-start justify-between flex-shrink-0">
           <div>
-            <div className="text-lg font-bold text-brand-ink">Edit entry — Villa {row.villa}</div>
+            <div className="text-lg font-bold text-brand-ink">Edit entry — {entryTitle(row)}</div>
             <div className="text-xs text-gray-500 mt-1">
               Admin full edit · every field is editable. Changes save on Save.
             </div>
@@ -163,7 +169,7 @@ export function FullEditModal({
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <FE label="Cluster"><input value={f.cluster ?? ""} onChange={(e) => set("cluster", e.target.value)} className={cx}/></FE>
               <FE label="Phase"><input value={f.phase ?? ""} onChange={(e) => set("phase", e.target.value)} className={cx}/></FE>
-              <FE label="Villa *"><input value={f.villa ?? ""} onChange={(e) => set("villa", e.target.value)} className={cx}/></FE>
+              <FE label={villaRequired ? "Villa *" : "Villa"}><input value={f.villa ?? ""} onChange={(e) => set("villa", e.target.value)} className={cx}/></FE>
               <FE label="Apartment"><input value={f.apartment_number ?? ""} onChange={(e) => set("apartment_number", e.target.value)} className={cx}/></FE>
               <FE label="Bedroom"><input value={f.bedroom_type ?? ""} onChange={(e) => set("bedroom_type", e.target.value)} className={cx}/></FE>
               <FE label="Floor"><input value={f.floor_type ?? ""} onChange={(e) => set("floor_type", e.target.value)} className={cx}/></FE>
