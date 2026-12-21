@@ -8,6 +8,7 @@ import { FINANCE_FEATURES } from "../lib/features";
 import { loansFor, loanPeriod } from "../lib/finance";
 import type { Loan } from "../lib/finance";
 import type { RatioSheet } from "../lib/financeExport";
+import type { ClientKind } from "../lib/registers";
 
 /*
  * Daily Ratio Summary — one row per project (the entry's client name) with
@@ -47,10 +48,11 @@ const num = (n: number, digits = 2) => n.toLocaleString("en-US", { maximumFracti
 /** 12,945.60 — money with two decimals. */
 const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-type SortKey = "project" | "hours" | "ratio" | "leader";
+type SortKey = "project" | "kind" | "hours" | "amount" | "ratio" | "leader";
 type Sort = { key: SortKey; dir: "asc" | "desc" };
 const DEFAULT_SORT: Sort = { key: "ratio", dir: "asc" };
-const SORT_NAME: Record<SortKey, string> = { project: "Project", hours: "Total Hrs", ratio: "Ratio", leader: "Team leader" };
+const SORT_NAME: Record<SortKey, string> = { project: "Project", kind: "Type", hours: "Total Hrs", amount: "Amount", ratio: "Ratio", leader: "Team leader" };
+const KIND_LABEL: Record<ClientKind, string> = { supplier: "Supplier", subcontractor: "Subcontractor" };
 
 export default function AdminDailyRatio({ finalized, allRows }: { finalized: WorkEntry[]; allRows: WorkEntry[] }) {
   const today = todayDubai();
@@ -65,6 +67,24 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
   /** Same column again → reverse; another column → that column, ascending. */
   const sortBy = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
+  // Supplier / Subcontractor tag per client (click the Type cell to change it).
+  const [tags, setTags] = useState<Record<string, ClientKind>>({});
+  useEffect(() => {
+    supabase.from("sunstar_client_tags").select("client_key,kind").then(({ data }) =>
+      setTags(Object.fromEntries(((data as { client_key: string; kind: ClientKind }[]) ?? []).map((t) => [t.client_key, t.kind]))));
+  }, []);
+  async function cycleTag(project: string) {
+    const k = clientKey(project);
+    const cur = tags[k];
+    const next: ClientKind | undefined = !cur ? "supplier" : cur === "supplier" ? "subcontractor" : undefined;
+    const before = tags;
+    setTags((t) => { const n = { ...t }; if (next) n[k] = next; else delete n[k]; return n; });
+    const { error } = next
+      ? await supabase.from("sunstar_client_tags").upsert({ client_key: k, client_label: project, kind: next }, { onConflict: "client_key" })
+      : await supabase.from("sunstar_client_tags").delete().eq("client_key", k);
+    if (error) { setTags(before); alert(`Couldn't save the tag: ${error.message}`); }
+  }
+  const kindOf = (project: string) => tags[clientKey(project)];
   useEffect(() => {
     if (!FINANCE_FEATURES) return;
     supabase.from("sunstar_loans").select("*").order("sort").then(({ data }) => setLoans((data as Loan[]) ?? []));
@@ -124,10 +144,11 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
     return [...summary.list].sort((a, b) => {
       const d = sort.key === "project" ? text(a.project, b.project)
         : sort.key === "leader" ? text(a.leader, b.leader)
+        : sort.key === "kind" ? text(kindOf(a.project) ?? "~", kindOf(b.project) ?? "~")
         : a[sort.key] - b[sort.key];
       return d * sign || text(a.project, b.project);
     });
-  }, [summary.list, sort]);
+  }, [summary.list, sort, tags]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   // Entries in these days that still wait for actuals or a price.
   const pending = useMemo(() => allRows.filter((r) => r.state !== "FINALIZED" && inRange(r)).length,
@@ -151,7 +172,7 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
     setBusy(kind);
     try {
       const sheet: RatioSheet = {
-        label, single, rows: rows.map((p) => ({ project: p.project, hours: p.hours, amount: p.amount, ratio: p.ratio, leader: p.leader })),
+        label, single, rows: rows.map((p) => ({ project: p.project, hours: p.hours, amount: p.amount, ratio: p.ratio, leader: p.leader, kind: kindOf(p.project) ? KIND_LABEL[kindOf(p.project)!] : "" })),
         hours: summary.hours, amount: summary.amount, ratio: summary.ratio, labour: summary.labour,
         emis: summary.emis, expenses: summary.expenses, achieve: summary.achieve,
         fileTag: single ? lo : wholeMonth ? lo.slice(0, 7) : `${lo}_to_${hi}`,
@@ -180,7 +201,7 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-4">
+    <div className="max-w-6xl mx-auto space-y-4">
       {/* Filters — today by default */}
       <div className="bg-white rounded-2xl shadow-sm px-4 py-3 flex flex-wrap items-center gap-3">
         {FINANCE_FEATURES && (
@@ -263,17 +284,19 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr>
-              <th colSpan={5} className="border border-slate-300 bg-amber-400 text-brand-ink text-2xl font-semibold tracking-wide py-2">
+              <th colSpan={7} className="border border-slate-300 bg-amber-400 text-brand-ink text-2xl font-semibold tracking-wide py-2">
                 DAILY RATIO SUMMARY
               </th>
             </tr>
             <tr>
-              <th colSpan={5} className="border border-slate-300 bg-amber-50 text-brand-ink text-sm font-semibold py-1.5">{label}</th>
+              <th colSpan={7} className="border border-slate-300 bg-amber-50 text-brand-ink text-sm font-semibold py-1.5">{label}</th>
             </tr>
             <tr className="bg-slate-50">
               <th className={`${cell} w-16 text-center`}>SR.NO</th>
               {sortHead("project", "Project")}
+              {sortHead("kind", "Type", "w-36")}
               {sortHead("hours", "Total Hrs", "w-28")}
+              {sortHead("amount", "Amount", "w-32")}
               {sortHead("ratio", "Ratio", "w-24")}
               {sortHead("leader", "TEAM LEADER", "w-44")}
             </tr>
@@ -281,7 +304,7 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
           <tbody>
             {summary.list.length === 0 ? (
               <tr>
-                <td colSpan={5} className={`${cell} text-center text-slate-400 py-10`}>
+                <td colSpan={7} className={`${cell} text-center text-slate-400 py-10`}>
                   No priced entries for {label}.
                   <div className="text-xs mt-1">Entries show here once they're finalized (priced) in the Queue.</div>
                 </td>
@@ -292,7 +315,15 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
                 <tr key={p.project}>
                   <td className={`${cell} text-center`}>{i + 1}</td>
                   <td className={`${cell} uppercase`}>{p.project}</td>
+                  <td className={`${cell} p-1 text-center`}>
+                    <button type="button" onClick={() => cycleTag(p.project)} title="Click to change: Supplier → Subcontractor → none"
+                      className={`text-xs font-bold rounded-full px-2.5 py-1 ${kindOf(p.project) === "supplier" ? "bg-violet-100 text-violet-800"
+                        : kindOf(p.project) === "subcontractor" ? "bg-teal-100 text-teal-800" : "text-slate-400 border border-dashed border-slate-300 hover:bg-slate-50"}`}>
+                      {kindOf(p.project) ? KIND_LABEL[kindOf(p.project)!] : "+ tag"}
+                    </button>
+                  </td>
                   <td className={`${cell} text-center tabular-nums`}>{num(p.hours)}</td>
+                  <td className={`${cell} text-right tabular-nums`} title="Amount ÷ hours = ratio">{money(p.amount)}</td>
                   <td className={`${cell} text-center tabular-nums bg-sky-100 font-bold ${low ? "text-red-600" : "text-brand-ink"}`}
                     title={low ? `Below ${LOW_RATIO} AED/hr` : undefined}>
                     {num(p.ratio, 1)}
@@ -314,8 +345,8 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
               ...(summary.emis.length ? [[`HOURS EXPENSES (hours × ${EXPENSE_PER_HOUR})`, money(summary.labour), "text-xs"] as const] : []),
             ] as const).map(([name, value, cls]) => (
               <tr key={name}>
-                <td colSpan={2} className={`${cell} text-right ${cls.includes("text-xs") ? "text-xs" : "font-semibold"}`}>{name}</td>
-                <td colSpan={2} className={`${cell} text-center tabular-nums font-semibold ${cls}`}>{value}</td>
+                <td colSpan={3} className={`${cell} text-right ${cls.includes("text-xs") ? "text-xs" : "font-semibold"}`}>{name}</td>
+                <td colSpan={3} className={`${cell} text-center tabular-nums font-semibold ${cls}`}>{value}</td>
                 <td className={cell} />
               </tr>
             ))}
@@ -323,21 +354,21 @@ export default function AdminDailyRatio({ finalized, allRows }: { finalized: Wor
             {summary.emis.map((e, i) => (
               <tr key={e.name} className="text-xs">
                 <td className={`${cell} text-center font-semibold`}>EMI-{i + 1}</td>
-                <td className={`${cell} uppercase`}>
+                <td colSpan={2} className={`${cell} uppercase`}>
                   {e.name} <span className="text-slate-500 normal-case">· EMI {e.period}</span>
                 </td>
-                <td colSpan={2} className={`${cell} text-center tabular-nums font-semibold`}>{money(e.emi)}</td>
+                <td colSpan={3} className={`${cell} text-center tabular-nums font-semibold`}>{money(e.emi)}</td>
                 <td className={cell} />
               </tr>
             ))}
             <tr>
-              <td colSpan={2} className={`${cell} text-right text-xs font-semibold`}>{single ? "PER DAY EXPENSES" : "TOTAL EXPENSES"}</td>
-              <td colSpan={2} className={`${cell} text-center tabular-nums font-semibold text-xs`}>{money(summary.expenses)}</td>
+              <td colSpan={3} className={`${cell} text-right text-xs font-semibold`}>{single ? "PER DAY EXPENSES" : "TOTAL EXPENSES"}</td>
+              <td colSpan={3} className={`${cell} text-center tabular-nums font-semibold text-xs`}>{money(summary.expenses)}</td>
               <td className={cell} />
             </tr>
             <tr>
-              <td colSpan={2} className={`${cell} text-right text-xs font-bold`}>{single ? "PER DAY ACHIEVE" : "TOTAL ACHIEVE"}</td>
-              <td colSpan={2} className={`${cell} text-center tabular-nums font-bold ${summary.emis.length ? "bg-yellow-200 text-base" : "text-xs"} ${summary.achieve < 0 ? "text-red-600" : "text-emerald-700"}`}>
+              <td colSpan={3} className={`${cell} text-right text-xs font-bold`}>{single ? "PER DAY ACHIEVE" : "TOTAL ACHIEVE"}</td>
+              <td colSpan={3} className={`${cell} text-center tabular-nums font-bold ${summary.emis.length ? "bg-yellow-200 text-base" : "text-xs"} ${summary.achieve < 0 ? "text-red-600" : "text-emerald-700"}`}>
                 {money(summary.achieve)}
               </td>
               <td className={cell} />
