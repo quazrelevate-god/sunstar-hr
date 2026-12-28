@@ -18,6 +18,7 @@ import { entryTitle } from "../lib/clientFields";
 import AdminRegisters from "./AdminRegisters";
 import RequestQueue, { useRequestCounts } from "../components/RequestQueue";
 import NotesPanel from "../components/NotesPanel";
+import BackupPanel from "../components/BackupPanel";
 
 type Tab = "queue" | "finalized" | "daily" | "employees" | "form" | "registers" | "finance";
 const TABS: Tab[] = ["queue", "finalized", "daily", "employees", "form", "registers", ...(FINANCE_FEATURES ? ["finance" as const] : [])];
@@ -29,6 +30,7 @@ export default function AdminDashboard() {
   const [tab, setTab] = useState<Tab>("queue");
   const [queueKind, setQueueKind] = useState<QueueKind>("entries");
   const [notesOpen, setNotesOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
   const reqCounts = useRequestCounts();
   const [rows, setRows] = useState<WorkEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -148,6 +150,7 @@ export default function AdminDashboard() {
           </div>
           <div className="flex gap-2">
             <button onClick={() => setNotesOpen(true)} className="bg-amber-100 hover:bg-amber-200 text-amber-900 px-3.5 py-2 rounded-lg text-sm font-semibold">📝 Notes</button>
+            <button onClick={() => setBackupOpen(true)} className="bg-emerald-100 hover:bg-emerald-200 text-emerald-900 px-3.5 py-2 rounded-lg text-sm font-semibold">💾 Backup</button>
             <button onClick={() => load(true)} className="bg-slate-100 hover:bg-slate-200 text-brand-ink px-3.5 py-2 rounded-lg text-sm font-medium">Refresh</button>
             <button onClick={signOut} className="bg-brand-ink hover:bg-black text-white px-3.5 py-2 rounded-lg text-sm font-medium">Sign out</button>
           </div>
@@ -180,6 +183,8 @@ export default function AdminDashboard() {
 
       {toast && <Toast msg={toast.msg} kind={toast.kind} />}
       {notesOpen && <NotesPanel admin sites={[...new Set(rows.map((r) => (r.client ?? "").trim()).filter(Boolean))].sort()} onClose={() => setNotesOpen(false)} flash={flash} />}
+
+      {backupOpen && <BackupPanel onClose={() => setBackupOpen(false)} />}
 
       <main className="max-w-screen-2xl 2xl:max-w-none mx-auto p-4 md:p-6">
         {tab === "employees" && <AdminEmployees />}

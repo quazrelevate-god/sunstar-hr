@@ -1,5 +1,5 @@
--- Applied to production on 2026-12-20 as migration "sunstar_registers_tools_transport_notes".
--- Built on branch `registers` — NOT on the live site until the owner says so.
+-- Applied to production on 2026-12-28 as migration "sunstar_registers_tools_transport_notes".
+-- Before it ran, every sunstar_ table was copied to schema sunstar_backup_20261228 (row counts checked).
 -- Everything here is additive: new, empty tables; nothing existing is changed.
 --
 -- The owners' request (WhatsApp + voice, 20 Dec 2026):
