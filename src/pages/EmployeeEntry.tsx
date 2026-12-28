@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import EmployeeRequests from "../components/EmployeeRequests";
+import NotesPanel from "../components/NotesPanel";
 import { useAuth } from "../lib/auth";
 import { supabase, POINT_FIELDS, LIGHT_FIELDS, COUNT_FIELDS } from "../lib/supabase";
 import type { WorkEntry } from "../lib/supabase";
@@ -107,12 +109,13 @@ function clearAllDrafts() {
 const byCreatedAsc = (a: WorkEntry, b: WorkEntry) =>
   String(a.created_at ?? "").localeCompare(String(b.created_at ?? ""));
 
-type Tab = "queue" | "new";
+type Tab = "queue" | "new" | "request";
 type SuggestionMap = Partial<Record<string, string[]>>;
 
 export default function EmployeeEntry() {
   const { employee, signOut } = useAuth();
   const [tab, setTab] = useState<Tab>("queue");
+  const [notesOpen, setNotesOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; kind: ToastKind } | null>(null);
   const [suggestions, setSuggestions] = useState<SuggestionMap>({});
   // Which boxes each client needs filled (shown in red), and what the client calls them.
@@ -208,6 +211,8 @@ export default function EmployeeEntry() {
               </div>
             </div>
           </div>
+          <button onClick={() => setNotesOpen(true)}
+            aria-label="Notes" className="bg-amber-100 hover:bg-amber-200 text-amber-900 px-3 py-2 rounded-lg text-sm font-semibold flex-shrink-0 ml-auto">📝<span className="hidden sm:inline"> Notes</span></button>
           <button
             onClick={() => { clearAllDrafts(); signOut(); }}
             className="bg-brand-ink hover:bg-black text-white px-3 py-2 rounded-lg text-sm font-medium flex-shrink-0"
@@ -219,17 +224,17 @@ export default function EmployeeEntry() {
         {/* Tabs — big tap targets, equal-width on mobile */}
         <div className="max-w-6xl mx-auto px-4 md:px-6">
           <nav className="flex gap-1">
-            {(["queue", "new"] as Tab[]).map((t) => (
+            {(["queue", "new", "request"] as Tab[]).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
-                className={`flex-1 sm:flex-none px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition ${
+                className={`flex-1 sm:flex-none px-2 sm:px-4 py-3 text-sm font-semibold whitespace-nowrap border-b-2 -mb-px transition ${
                   tab === t
                     ? "border-brand-blue text-brand-blue"
                     : "border-transparent text-gray-500 hover:text-brand-ink"
                 }`}
               >
-                {t === "queue" ? "Queue" : "+ New Entry"}
+                {t === "queue" ? "Queue" : t === "new" ? "+ New Entry" : "Request"}
               </button>
             ))}
           </nav>
@@ -239,10 +244,11 @@ export default function EmployeeEntry() {
       {toast && <Toast msg={toast.msg} kind={toast.kind} />}
 
       <main className="max-w-6xl mx-auto p-4 md:p-6">
-        {tab === "queue"
-          ? <QueueTab flash={flash} clientFields={clientFields} />
-          : <NewEntryTab flash={flash} onDone={() => setTab("queue")} suggestions={suggestions} clientFields={clientFields} />}
+        {tab === "request" && <EmployeeRequests flash={flash} sites={suggestions.client ?? []} />}
+        {tab === "queue" && <QueueTab flash={flash} clientFields={clientFields} />}
+        {tab === "new" && <NewEntryTab flash={flash} onDone={() => setTab("queue")} suggestions={suggestions} clientFields={clientFields} />}
       </main>
+      {notesOpen && <NotesPanel sites={suggestions.client ?? []} onClose={() => setNotesOpen(false)} flash={flash} />}
     </div>
   );
 }

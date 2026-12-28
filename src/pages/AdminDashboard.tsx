@@ -15,14 +15,23 @@ import { Logo } from "../components/Logo";
 import { FullEditModal } from "../components/FullEditModal";
 import AdminWorkerForm from "./AdminWorkerForm";
 import { entryTitle } from "../lib/clientFields";
+import AdminRegisters from "./AdminRegisters";
+import RequestQueue, { useRequestCounts } from "../components/RequestQueue";
+import NotesPanel from "../components/NotesPanel";
+import BackupPanel from "../components/BackupPanel";
 
-type Tab = "queue" | "finalized" | "daily" | "employees" | "form" | "finance";
-const TABS: Tab[] = ["queue", "finalized", "daily", "employees", "form", ...(FINANCE_FEATURES ? ["finance" as const] : [])];
+type Tab = "queue" | "finalized" | "daily" | "employees" | "form" | "registers" | "finance";
+const TABS: Tab[] = ["queue", "finalized", "daily", "employees", "form", "registers", ...(FINANCE_FEATURES ? ["finance" as const] : [])];
+type QueueKind = "entries" | "tools" | "transport";
 type QFilter = "ALL" | EntryState;
 
 export default function AdminDashboard() {
   const { employee, signOut } = useAuth();
   const [tab, setTab] = useState<Tab>("queue");
+  const [queueKind, setQueueKind] = useState<QueueKind>("entries");
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
+  const reqCounts = useRequestCounts();
   const [rows, setRows] = useState<WorkEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<{ msg: string; kind: ToastKind } | null>(null);
@@ -140,6 +149,8 @@ export default function AdminDashboard() {
             </div>
           </div>
           <div className="flex gap-2">
+            <button onClick={() => setNotesOpen(true)} className="bg-amber-100 hover:bg-amber-200 text-amber-900 px-3.5 py-2 rounded-lg text-sm font-semibold">📝 Notes</button>
+            <button onClick={() => setBackupOpen(true)} className="bg-emerald-100 hover:bg-emerald-200 text-emerald-900 px-3.5 py-2 rounded-lg text-sm font-semibold">💾 Backup</button>
             <button onClick={() => load(true)} className="bg-slate-100 hover:bg-slate-200 text-brand-ink px-3.5 py-2 rounded-lg text-sm font-medium">Refresh</button>
             <button onClick={signOut} className="bg-brand-ink hover:bg-black text-white px-3.5 py-2 rounded-lg text-sm font-medium">Sign out</button>
           </div>
@@ -157,11 +168,12 @@ export default function AdminDashboard() {
                     : "border-transparent text-slate-500 hover:text-brand-ink"
                 }`}
               >
-                {t === "queue" ? `Queue${queue.length ? ` (${queue.length})` : ""}`
+                {t === "queue" ? `Queue${queue.length + reqCounts.tools + reqCounts.transport ? ` (${queue.length + reqCounts.tools + reqCounts.transport})` : ""}`
                  : t === "finalized" ? "Finalized Entries"
                  : t === "daily" ? "Daily Ratio"
                  : t === "finance" ? "Finance"
                  : t === "form" ? "Worker Form"
+                 : t === "registers" ? "Registers"
                  : "Employees"}
               </button>
             ))}
@@ -170,12 +182,27 @@ export default function AdminDashboard() {
       </header>
 
       {toast && <Toast msg={toast.msg} kind={toast.kind} />}
+      {notesOpen && <NotesPanel admin sites={[...new Set(rows.map((r) => (r.client ?? "").trim()).filter(Boolean))].sort()} onClose={() => setNotesOpen(false)} flash={flash} />}
+
+      {backupOpen && <BackupPanel onClose={() => setBackupOpen(false)} />}
 
       <main className="max-w-screen-2xl 2xl:max-w-none mx-auto p-4 md:p-6">
         {tab === "employees" && <AdminEmployees />}
         {tab === "queue" && (
-          <QueuePanel rows={queue} loading={loading} reload={load} flash={flash} />
+          <>
+            <div className="mb-4 inline-flex gap-1 rounded-xl bg-white border border-slate-200 p-1 shadow-sm" role="tablist" aria-label="Queue">
+              {([["entries", "Work entries", queue.length], ["tools", "Tools", reqCounts.tools], ["transport", "Transport", reqCounts.transport]] as const).map(([k, label, n]) => (
+                <button key={k} role="tab" aria-selected={queueKind === k} onClick={() => setQueueKind(k)}
+                  className={`px-4 py-2 rounded-lg text-sm font-semibold transition ${queueKind === k ? "bg-brand-blue text-white shadow-sm" : "text-slate-600 hover:bg-slate-100"}`}>
+                  {label}{n > 0 && <span className={`ml-1.5 text-[11px] font-bold rounded-full px-1.5 py-0.5 ${queueKind === k ? "bg-white/25" : "bg-red-600 text-white"}`}>{n}</span>}
+                </button>
+              ))}
+            </div>
+            {queueKind === "entries" && <QueuePanel rows={queue} loading={loading} reload={load} flash={flash} />}
+            {queueKind !== "entries" && <RequestQueue key={queueKind} kind={queueKind} flash={flash} />}
+          </>
         )}
+        {tab === "registers" && <AdminRegisters flash={flash} />}
         {tab === "finalized" && <AdminFinalized finalized={finalized} allRows={rows} />}
         {tab === "daily" && <AdminDailyRatio finalized={finalized} allRows={rows} />}
         {tab === "form" && <AdminWorkerForm allRows={rows} />}

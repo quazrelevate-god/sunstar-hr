@@ -36,7 +36,7 @@ export type RatioSheet = {
   label: string;
   /** One day → "PER DAY" wording; otherwise "TOTAL". */
   single: boolean;
-  rows: { project: string; hours: number; amount: number; ratio: number; leader: string }[];
+  rows: { project: string; hours: number; amount: number; ratio: number; leader: string; kind?: string }[];
   hours: number;
   amount: number;
   ratio: number;
@@ -57,7 +57,7 @@ export function ratioWorkbook(s: RatioSheet): XLSX.WorkBook {
 
   text("A1", "DAILY RATIO SUMMARY");
   text("A2", s.label);
-  ["SR.NO", "Project", "Total Hrs", "Ratio", "TEAM LEADER", "Amount (AED)"].forEach((h, c) => text(`${col(c)}3`, h));
+  ["SR.NO", "Project", "Total Hrs", "Ratio", "TEAM LEADER", "Amount (AED)", "Type"].forEach((h, c) => text(`${col(c)}3`, h));
 
   const first = 4;
   s.rows.forEach((r, i) => {
@@ -68,6 +68,7 @@ export function ratioWorkbook(s: RatioSheet): XLSX.WorkBook {
     n(`D${row}`, r.ratio, `IFERROR(F${row}/C${row},0)`, "0.0");
     text(`E${row}`, r.leader);
     n(`F${row}`, r.amount, undefined, "#,##0.00");
+    text(`G${row}`, r.kind ?? "");
   });
   const last = first + Math.max(s.rows.length, 1) - 1;
 
@@ -84,9 +85,9 @@ export function ratioWorkbook(s: RatioSheet): XLSX.WorkBook {
     emiRows.length ? `C${rLabour}+SUM(C${emiRows[0]}:C${emiRows[emiRows.length - 1]})` : `C${rLabour}`);
   line(s.single ? "PER DAY ACHIEVE" : "TOTAL ACHIEVE", s.achieve, `C${rAmount}-C${rExp}`);
 
-  ws["!ref"] = `A1:F${row - 1}`;
-  ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } }];
-  ws["!cols"] = [{ wch: 7 }, { wch: 46 }, { wch: 14 }, { wch: 9 }, { wch: 34 }, { wch: 15 }];
+  ws["!ref"] = `A1:G${row - 1}`;
+  ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } }];
+  ws["!cols"] = [{ wch: 7 }, { wch: 46 }, { wch: 14 }, { wch: 9 }, { wch: 34 }, { wch: 15 }, { wch: 15 }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Daily Ratio");
   return wb;
@@ -97,16 +98,18 @@ export function ratioPdf(s: RatioSheet): jsPDF {
   doc.setProperties({ title: `Daily Ratio Summary — ${s.label}`, author: "Sunstar Technical Services LLC" });
   const M = 12;
   const lab = (text: string, styles: object = {}): CellInput =>
-    ({ content: text, colSpan: 2, styles: { halign: "right", fontStyle: "bold", ...styles } });
+    ({ content: text, colSpan: 3, styles: { halign: "right", fontStyle: "bold", ...styles } });
   const value = (text: string, styles: object = {}): CellInput =>
-    ({ content: text, colSpan: 2, styles: { halign: "center", fontStyle: "bold", ...styles } });
+    ({ content: text, colSpan: 3, styles: { halign: "center", fontStyle: "bold", ...styles } });
 
   const body: RowInput[] = s.rows.length === 0
-    ? [[{ content: `No priced entries for ${s.label}.`, colSpan: 5, styles: { halign: "center", textColor: GREY, cellPadding: 8 } }]]
+    ? [[{ content: `No priced entries for ${s.label}.`, colSpan: 7, styles: { halign: "center", textColor: GREY, cellPadding: 8 } }]]
     : s.rows.map((r, i) => [
       { content: String(i + 1), styles: { halign: "center" } },
       r.project.toUpperCase(),
+      { content: r.kind ?? "", styles: { halign: "center", fontSize: 7.5 } },
       { content: num(r.hours), styles: { halign: "center" } },
+      { content: money(r.amount), styles: { halign: "right" } },
       { content: num(r.ratio, 1), styles: { halign: "center", fontStyle: "bold", fillColor: SKY, textColor: r.ratio < LOW_RATIO ? RED : 0 } },
       { content: r.leader || "—", styles: { fontSize: 7.5, textColor: r.ratio < EXPENSE_PER_HOUR ? RED : 0, fontStyle: r.ratio < EXPENSE_PER_HOUR ? "bold" : "normal" } },
     ]);
@@ -120,7 +123,7 @@ export function ratioPdf(s: RatioSheet): jsPDF {
     ...(s.emis.length ? [[lab(`HOURS EXPENSES (hours × ${EXPENSE_PER_HOUR})`, small), value(money(s.labour), small), ""]] : []),
     ...s.emis.map((e, i): RowInput => [
       { content: `EMI-${i + 1}`, styles: { halign: "center", ...small } },
-      { content: `${e.name.toUpperCase()}  ·  EMI ${e.period}`, styles: { ...small } },
+      { content: `${e.name.toUpperCase()}  ·  EMI ${e.period}`, colSpan: 2, styles: { ...small } },
       value(money(e.emi), small), "",
     ]),
     [lab(s.single ? "PER DAY EXPENSES" : "TOTAL EXPENSES", { fontSize: 8.5 }), value(money(s.expenses), { fontSize: 8.5 }), ""],
@@ -133,14 +136,14 @@ export function ratioPdf(s: RatioSheet): jsPDF {
     margin: { left: M, right: M, top: M, bottom: M },
     theme: "grid",
     head: [
-      [{ content: "DAILY RATIO SUMMARY", colSpan: 5, styles: { fillColor: AMBER, fontSize: 15, halign: "center", cellPadding: 2.5 } }],
-      [{ content: s.label, colSpan: 5, styles: { fillColor: AMBER_SOFT, fontSize: 9.5, halign: "center" } }],
-      ["SR.NO", "Project", "Total Hrs", "Ratio", "TEAM LEADER"].map((h) => ({ content: h, styles: { halign: "center" as const } })),
+      [{ content: "DAILY RATIO SUMMARY", colSpan: 7, styles: { fillColor: AMBER, fontSize: 15, halign: "center", cellPadding: 2.5 } }],
+      [{ content: s.label, colSpan: 7, styles: { fillColor: AMBER_SOFT, fontSize: 9.5, halign: "center" } }],
+      ["SR.NO", "Project", "Type", "Total Hrs", "Amount", "Ratio", "TEAM LEADER"].map((h) => ({ content: h, styles: { halign: "center" as const } })),
     ],
     body: [...body, ...foot],
     styles: { font: "helvetica", fontSize: 8.5, textColor: 0, lineColor: [170, 170, 170], lineWidth: 0.2, cellPadding: 1.6, valign: "middle" },
     headStyles: { fillColor: [245, 247, 250], textColor: 0, fontStyle: "bold" },
-    columnStyles: { 0: { cellWidth: 14 }, 1: { cellWidth: "auto" }, 2: { cellWidth: 22 }, 3: { cellWidth: 18 }, 4: { cellWidth: 48 } },
+    columnStyles: { 0: { cellWidth: 15 }, 1: { cellWidth: "auto" }, 2: { cellWidth: 22 }, 3: { cellWidth: 17 }, 4: { cellWidth: 24 }, 5: { cellWidth: 14 }, 6: { cellWidth: 38 } },
     showHead: "firstPage",
   });
   doc.setFontSize(7);
