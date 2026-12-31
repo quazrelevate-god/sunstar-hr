@@ -1,5 +1,4 @@
--- NOT YET APPLIED to production. Run it BEFORE deploying the app version that
--- uses it: the Backup button reads this table and stops if it is missing.
+-- Applied to production on 2026-12-31 as migration "sunstar_fuel_prices".
 -- Additive: one new, empty table; nothing existing is changed.
 --
 -- The owners' request (31 Dec 2026): petrol and diesel prices change every
