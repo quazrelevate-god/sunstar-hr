@@ -10,6 +10,7 @@ export const T = {
   vehicles: "sunstar_vehicles",
   vehicleReq: "sunstar_vehicle_requests",
   vehicleLogs: "sunstar_vehicle_logs",
+  fuel: "sunstar_fuel_prices",
   petty: "sunstar_petty_cash",
   notes: "sunstar_notes",
   tags: "sunstar_client_tags",
@@ -43,6 +44,8 @@ export type VehicleLog = {
   petrol_cost: number | null; workshop_cost: number | null; repair_type: string;
   fine_date: string | null; fine_amount: number | null; fine_person: string;
 };
+/** AED per litre in one month (`month` = its first day), the same for every vehicle. */
+export type FuelPrice = { month: string; petrol: number | null; diesel: number | null };
 export type PettyRow = {
   id: string; entry_date: string; voucher_no: number | null; category: string; description: string;
   amount_received: number | null; paid_to: string; payment_mode: string; expense_amount: number | null;
@@ -94,6 +97,10 @@ export function parseNum(s: string): number | null | undefined {
   if (!/^\d*\.?\d+$/.test(t)) return undefined;
   return Number(t);
 }
+
+/** A price per litre: at least two decimals, a third only when there is one. */
+export const perLitre = (n: number | null | undefined) =>
+  (n == null ? "" : Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 3 }));
 
 /* ---------------------------------------------------- vehicle register */
 
@@ -176,3 +183,18 @@ export function toolSheet(items: InventoryItem[], reqs: ToolRequest[], codes: Ma
 
 /** Client name → key: trimmed, single spaces, lower case (same as elsewhere). */
 export const tagKey = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+
+/* --------------------------------------------------------------- notes */
+
+/** One note as it is written in the Excel and Word downloads (Dubai time). */
+export function noteLine(n: Note) {
+  const day = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai" }).format(new Date(iso));
+  const voice = n.audio_path ? `[Voice note${n.audio_secs ? `, ${n.audio_secs} s` : ""} — listen in the app]` : "";
+  return {
+    date: day(n.created_at),
+    time: new Date(n.created_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Dubai" }),
+    text: [n.body, voice].filter(Boolean).join("\n"),
+    status: n.done ? "Done" : "To do",
+    doneOn: n.done && n.done_at ? day(n.done_at) : "",
+  };
+}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
 import type { ToastKind } from "./Toast";
+import { todayDubai } from "../lib/data";
 import { NOTES_BUCKET, T, dmy } from "../lib/registers";
 import type { Note } from "../lib/registers";
 
@@ -10,6 +11,7 @@ import type { Note } from "../lib/registers";
  * Pick a site, type a note or record a voice note (up to 2 minutes).
  * Ticking a note strikes it through; nothing is ever deleted.
  * A worker sees their own notes; the admin sees everyone's.
+ * The notes picked by the filters download as Excel or Word.
  */
 
 const MAX_SECS = 120;
@@ -77,6 +79,7 @@ export default function NotesPanel({ admin, sites, onClose, flash }: {
   const [show, setShow] = useState<"open" | "done" | "all">("all");
   const [who, setWho] = useState<"mine" | "all">(admin ? "all" : "mine");
   const [siteFilter, setSiteFilter] = useState("");
+  const [busy, setBusy] = useState<"" | "xlsx" | "docx">("");
   const recorder = useRecorder((blob, secs) => setVoice({ blob, secs, url: URL.createObjectURL(blob) }));
 
   async function load() {
@@ -124,11 +127,38 @@ export default function NotesPanel({ admin, sites, onClose, flash }: {
     if (error) { flash(error.message, "error"); load(); }
   }
 
-  const shown = useMemo(() => notes.filter((n) =>
+  const pick = (list: Note[]) => list.filter((n) =>
     (show === "all" || (show === "done") === n.done)
     && (who === "all" || n.author_id === employee?.id)
     && (!siteFilter || n.site === siteFilter))
-    .sort((a, b) => b.created_at.localeCompare(a.created_at)), [notes, show, who, siteFilter, employee]);
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const shown = useMemo(() => pick(notes), [notes, show, who, siteFilter, employee]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Everything the filters pick, read afresh: the list on screen stops at the newest 500. */
+  async function download(kind: "xlsx" | "docx") {
+    setBusy(kind);
+    try {
+      const PAGE = 1000, all: Note[] = [];
+      for (let from = 0; ; from += PAGE) {
+        const { data, error } = await supabase.from(T.notes).select("*")
+          .order("created_at", { ascending: false }).order("id").range(from, from + PAGE - 1);
+        if (error) throw error;
+        all.push(...(data as Note[]));
+        if (data.length < PAGE) break;
+      }
+      const list = pick(all);
+      if (!list.length) return flash("No notes to download here", "error");
+      const scope = [
+        show === "open" ? "To do" : show === "done" ? "Done" : "All notes",
+        siteFilter || "All sites",
+        who === "all" ? "Everyone" : (employee?.full_name ?? ""),
+      ].filter(Boolean).join(" · ");
+      const file = `Sunstar_Notes_${todayDubai()}`;
+      if (kind === "xlsx") (await import("../lib/registersExport")).downloadNotes(list, scope, file);
+      else await (await import("../lib/notesDocx")).downloadNotesDocx(list, scope, file);
+    } catch (e: any) { flash(`Couldn't create the file: ${e?.message ?? e}`, "error"); }
+    finally { setBusy(""); }
+  }
   const groups = useMemo(() => {
     const m = new Map<string, Note[]>();
     for (const n of shown) {
@@ -198,6 +228,15 @@ export default function NotesPanel({ admin, sites, onClose, flash }: {
             <option value="">All sites</option>
             {allSites.map((s) => <option key={s}>{s}</option>)}
           </select>
+          <div className="ml-auto flex items-center gap-1.5" title="Downloads the notes listed below">
+            <span className="text-xs text-slate-500">Download</span>
+            {([["xlsx", "Excel", "border-green-600 text-green-700 hover:bg-green-600"], ["docx", "Word", "border-brand-blue text-brand-blueDark hover:bg-brand-blue"]] as const).map(([k, label, cls]) => (
+              <button key={k} type="button" onClick={() => download(k)} disabled={!!busy || shown.length === 0} aria-label={`Download notes as ${label}`}
+                className={`border ${cls} hover:text-white font-semibold px-2.5 py-1 rounded-lg text-xs transition disabled:opacity-50`}>
+                {busy === k ? "Preparing…" : label}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {loading ? <div className="spinner mx-auto" />

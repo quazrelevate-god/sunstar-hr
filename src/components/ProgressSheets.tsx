@@ -5,7 +5,7 @@ import type { ProformaDoc, ProgressRow, SummaryDoc } from "../lib/progress";
 import {
   rowCalc, proformaTotals, summaryTotals, amountInWords, fmtPct, fmtQtyNum, newProgressRow,
 } from "../lib/progress";
-import { EDIT, Field, MoneyField, Area, ClientNameField, LetterheadGap, RowDelete } from "./invoiceFields";
+import { EDIT, Field, MoneyField, VatField, Area, ClientNameField, LetterheadGap, RowDelete } from "./invoiceFields";
 
 /* Editable A4 previews for the two China Railway–style documents. They
  * mirror the PDFs in lib/progressPdf.ts; every text and number can be typed
@@ -152,8 +152,7 @@ export function ProformaSheet({ doc, set, clients, onPickClient, logoUrl, stampU
           <tr>
             <td colSpan={14} className={cell}>
               <span className="inline-flex items-baseline justify-end gap-1">VAT (
-                <input value={doc.vatRate} onChange={(e) => set("vatRate", e.target.value)} inputMode="decimal"
-                  className={`${EDIT} !w-9 text-center !mx-0`} />%)</span>
+                <VatField value={doc.vatRate} onChange={(v) => set("vatRate", v)} />%)</span>
             </td>
             <td className={cell}>{fmtMoney(t.vat)}</td>
           </tr>
@@ -277,8 +276,7 @@ export function SummarySheet({ doc, set, proformaSubtotal, logoUrl, stampUrl, le
           <tr>
             <td className={row}>
               <span className="inline-flex items-baseline gap-1">VAT
-                <input value={doc.vatRate} onChange={(e) => set("vatRate", e.target.value)} inputMode="decimal"
-                  className={`${EDIT} !w-9 text-center !mx-0`} />%:</span>
+                <VatField value={doc.vatRate} onChange={(v) => set("vatRate", v)} />%:</span>
             </td>
             <td className={`${row} text-right`}>{fmtMoney(t.vat)}</td>
           </tr>

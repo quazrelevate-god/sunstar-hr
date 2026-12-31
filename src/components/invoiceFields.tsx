@@ -19,6 +19,19 @@ export function Field({ value, onChange, className = "", placeholder, inputMode,
   );
 }
 
+/** The VAT % in an invoice's totals. Drawn as a box (the other fields look like
+ *  plain text until hovered) so it is clear the rate can be changed. Only a
+ *  number is kept: "5%" or "5." would otherwise be read as no VAT at all. */
+export function VatField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <input value={value} inputMode="decimal" aria-label="VAT percent" title="Click to change the VAT %"
+      onChange={(e) => onChange(e.target.value.replace(/[^\d.]/g, ""))}
+      onFocus={(e) => e.target.select()}
+      onBlur={() => { const n = parseFloat(value); const v = Number.isFinite(n) ? String(n) : "0"; if (v !== value) onChange(v); }}
+      className="w-11 text-center font-bold rounded border border-sky-500 bg-sky-50 px-0.5 outline-none hover:bg-sky-100 focus:ring-2 focus:ring-sky-300" />
+  );
+}
+
 /** Number field: shows "1,250.00" when idle, the raw typed value while editing. */
 export function MoneyField({ value, onChange, className = "", label }: {
   value: string; onChange: (v: string) => void; className?: string; label?: string;

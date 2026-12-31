@@ -3,17 +3,18 @@ import { supabase } from "../lib/supabase";
 import { todayDubai } from "../lib/data";
 import type { ToastKind } from "../components/Toast";
 import {
-  T, MONTHS, PAYMENT_MODES, PETTY_CATEGORIES, daysUntil, dmy, lastDay, money, num, parseNum,
+  T, MONTHS, PAYMENT_MODES, PETTY_CATEGORIES, daysUntil, dmy, lastDay, money, num, parseNum, perLitre,
   pettyRegister, toolSheet, vehicleRegister,
 } from "../lib/registers";
-import type { InventoryItem, PettyRow, ToolRequest, Vehicle, VehicleLog } from "../lib/registers";
+import type { FuelPrice, InventoryItem, PettyRow, ToolRequest, Vehicle, VehicleLog } from "../lib/registers";
 
 /*
  * Registers — the office's own sheets, kept in the app (branch `registers`):
  *   Inventory   the tools & equipment list (wear & tear slider, lock to edit)
  *               + the Monthly Tools Inventory & Employee Acknowledgement Register
  *   Transport   the vehicle list (renewal warnings) + the Monthly Vehicle
- *               Transportation & Maintenance Register, typed by the admin
+ *               Transportation & Maintenance Register, typed by the admin,
+ *               with the month's petrol and diesel price per litre
  *   Petty cash  admin-only cash in / cash out list. NOT connected to Finance.
  * Each section downloads in the owners' own sheet layout (Excel or PDF).
  * Tool and vehicle requests are approved and handed over in the Queue tab.
@@ -278,6 +279,7 @@ function TransportSection({ flash }: { flash: Flash }) {
   const today = todayDubai();
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [logs, setLogs] = useState<VehicleLog[]>([]);
+  const [fuel, setFuel] = useState<FuelPrice[]>([]);
   const [ym, setYm] = useState(today.slice(0, 7));
   const [vid, setVid] = useState("");
   const [busy, setBusy] = useState("");
@@ -290,6 +292,10 @@ function TransportSection({ flash }: { flash: Flash }) {
       const vs = (data as Vehicle[]) ?? [];
       setVehicles(vs);
       setVid((cur) => cur || vs.find((v) => v.active)?.id || "");
+    });
+    supabase.from(T.fuel).select("month,petrol,diesel").then(({ data, error }) => {
+      if (error) flash(`Couldn't load the fuel prices: ${error.message}`, "error");
+      setFuel((data as FuelPrice[]) ?? []);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -325,6 +331,15 @@ function TransportSection({ flash }: { flash: Flash }) {
     setLogs((xs) => xs.map((x) => (x.id === id ? { ...x, ...p } : x)));
     if (!(await run(flash, supabase.from(T.vehicleLogs).update(p).eq("id", id)))) setLogs(before);
   }
+  const fuelNow = fuel.find((f) => f.month === from);
+  /** Saves only the price that was typed, so petrol and diesel never overwrite each other. */
+  async function saveFuel(k: "petrol" | "diesel", v: string) {
+    const n = parseNum(v);
+    if (n === undefined || n === 0) return flash("Type the price per litre, e.g. 2.65", "error");
+    const before = fuel;
+    setFuel((xs) => [...xs.filter((x) => x.month !== from), { month: from, petrol: null, diesel: null, ...fuelNow, [k]: n }]);
+    if (!(await run(flash, supabase.from(T.fuel).upsert({ month: from, [k]: n }, { onConflict: "month" })))) setFuel(before);
+  }
   async function addLog() {
     if (!vid) return;
     const prev = logs.filter((l) => l.vehicle_id === vid && l.end_km != null).sort((a, b) => a.log_date.localeCompare(b.log_date)).pop();
@@ -342,7 +357,7 @@ function TransportSection({ flash }: { flash: Flash }) {
     setBusy(kind);
     try {
       const x = await import("../lib/registersExport");
-      const list = vehicles.filter((v) => v.active).map((v) => ({ v, sheet: x.vehicleSheet(v, monthLabel, vehicleRegister(monthLogs(v.id))) }));
+      const list = vehicles.filter((v) => v.active).map((v) => ({ v, sheet: x.vehicleSheet(v, monthLabel, vehicleRegister(monthLogs(v.id)), fuelNow) }));
       x.downloadVehicles(list, ym, kind);
     } catch (e: any) { flash(`Couldn't create the file: ${e?.message ?? e}`, "error"); }
     finally { setBusy(""); }
@@ -421,6 +436,22 @@ function TransportSection({ flash }: { flash: Flash }) {
             <span><b>Next renewal:</b> {dmy(vehicle.reg_expiry) || "—"}</span><span><b>Reporting month:</b> {monthLabel}</span>
           </div>
         )}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-sky-200 bg-sky-50/60 px-3 py-2">
+          <div>
+            <div className="text-sm font-semibold text-brand-ink">Fuel price per litre · {monthLabel}</div>
+            <div className="text-xs text-slate-500">Type it once a month; it is for all vehicles.</div>
+          </div>
+          {(["petrol", "diesel"] as const).map((k) => (
+            <label key={k} className="flex items-center gap-2 text-sm font-semibold text-slate-700">
+              {k === "petrol" ? "Petrol" : "Diesel"}
+              <span className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white pl-2 pr-1">
+                <span className="text-xs font-normal text-slate-500">AED</span>
+                <span className="w-20"><EditCell key={from} value={perLitre(fuelNow?.[k])} type="number" align="right" placeholder="0.00"
+                  label={`${k === "petrol" ? "Petrol" : "Diesel"} price per litre, ${monthLabel}`} onSave={(v) => saveFuel(k, v)} /></span>
+              </span>
+            </label>
+          ))}
+        </div>
         <div className="overflow-x-auto">
           <table className={`w-full min-w-[1400px] border-collapse text-[13px] ${loading ? "opacity-50" : ""}`}>
             <thead><tr>

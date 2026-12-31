@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { COMPANY_DEFAULTS, fmtMoney, parseNum } from "../lib/invoice";
 import type { Col, TableInvoice, TRow } from "../lib/invoiceFormats";
 import { blankRow, editRow, fitWidths, grandInWords, mergeSpans, renumber, tableTotals } from "../lib/invoiceFormats";
-import { EDIT, Field, MoneyField, Area, LetterheadGap, RowDelete, missing } from "./invoiceFields";
+import { EDIT, Field, MoneyField, VatField, Area, LetterheadGap, RowDelete, missing } from "./invoiceFields";
 
 /* Editable A4 preview of the client-specific table invoices (GINCO itemised /
  * slab / light fixing, manpower hours). It mirrors lib/tablePdf.ts: the same
@@ -81,9 +81,10 @@ export function TableSheet({ doc, set, letterhead, logoUrl, stampUrl }: {
   };
 
   const bands = cols.some((c) => c.band);
-  const pctInput = (key: "retentionRate" | "vatRate") => (
-    <input value={doc[key]} onChange={(e) => set(key, e.target.value)} inputMode="decimal" className={`${EDIT} !w-9 text-center !mx-0 !px-0`} />
+  const retentionInput = (
+    <input value={doc.retentionRate} onChange={(e) => set("retentionRate", e.target.value)} inputMode="decimal" className={`${EDIT} !w-9 text-center !mx-0 !px-0`} />
   );
+  const vatInput = <VatField value={doc.vatRate} onChange={(v) => set("vatRate", v)} />;
   const totalRow = (label: React.ReactNode, value: number, big = false, extra: React.ReactNode = null) => (
     <tr className={big ? "text-[12px]" : ""}>
       <td colSpan={n - 1} className={`${cell} text-right font-bold relative`}>{label}{extra}</td>
@@ -203,7 +204,7 @@ export function TableSheet({ doc, set, letterhead, logoUrl, stampUrl }: {
                 <td className={cell} /><td className={cell} />
               </tr>
               {totalRow("TOTAL AMOUNT EXCLUDING VAT (AED)", t.subtotal)}
-              {totalRow(<span className="inline-flex items-baseline justify-end gap-0.5">VAT ({pctInput("vatRate")}%) AMOUNT (AED)</span>, t.vat)}
+              {totalRow(<span className="inline-flex items-baseline justify-end gap-0.5">VAT ({vatInput}%) AMOUNT (AED)</span>, t.vat)}
               <tr className="text-[12px]">
                 <td colSpan={2} className={`${cell} font-bold bg-[#D9D9D9] text-[11px]`}>ACCOUNT DETAILS</td>
                 <td colSpan={2} className={`${cell} text-right font-bold text-[10px]`}>TOTAL AMOUNT INCLUDING VAT (AED)</td>
@@ -214,9 +215,9 @@ export function TableSheet({ doc, set, letterhead, logoUrl, stampUrl }: {
             <>
               {totalRow("SUB TOTAL", t.subtotal, false,
                 <img src={stampUrl} alt="Company stamp" className="absolute left-[84px] top-[3px] w-[172px] max-w-none pointer-events-none z-10" />)}
-              {totalRow(<span className="inline-flex items-baseline justify-end gap-0.5">RETENTION ({pctInput("retentionRate")}%)</span>, t.retention)}
+              {totalRow(<span className="inline-flex items-baseline justify-end gap-0.5">RETENTION ({retentionInput}%)</span>, t.retention)}
               {totalRow("TOTAL", t.total)}
-              {totalRow(<span className="inline-flex items-baseline justify-end gap-0.5">VAT ({pctInput("vatRate")}%)</span>, t.vat)}
+              {totalRow(<span className="inline-flex items-baseline justify-end gap-0.5">VAT ({vatInput}%)</span>, t.vat)}
               {totalRow("GRAND TOTAL", t.grand, true)}
               <tr><td colSpan={n} className={`${cell} font-bold text-[11px] !px-2`}>IN WORDS: {grandInWords(t.grand)}</td></tr>
             </>

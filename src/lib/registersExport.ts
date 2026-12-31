@@ -5,8 +5,8 @@ import type { CellStyle } from "xlsx-js-style";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { RowInput } from "jspdf-autotable";
-import type { InventoryItem, PettyCalc, ToolSheetRow, Vehicle, LogCalc } from "./registers";
-import { dmy, money, num } from "./registers";
+import type { FuelPrice, InventoryItem, Note, PettyCalc, ToolSheetRow, Vehicle, LogCalc } from "./registers";
+import { dmy, money, noteLine, num, perLitre } from "./registers";
 
 type Cell = string | number | null;
 type Sheet = {
@@ -135,7 +135,7 @@ function save(sheets: { name: string; sheet: Sheet }[], file: string, kind: "xls
 
 /* ======================================================= vehicles */
 
-export function vehicleSheet(v: Vehicle, monthLabel: string, reg: { rows: LogCalc[]; total: { km: number; petrol: number; workshop: number; fines: number; all: number } }): Sheet {
+export function vehicleSheet(v: Vehicle, monthLabel: string, reg: { rows: LogCalc[]; total: { km: number; petrol: number; workshop: number; fines: number; all: number } }, fuel?: FuelPrice): Sheet {
   const n = (x: number | null | undefined) => (x == null ? null : Number(x));
   return {
     title: "Monthly Vehicle Transportation & Maintenance Register.",
@@ -146,6 +146,8 @@ export function vehicleSheet(v: Vehicle, monthLabel: string, reg: { rows: LogCal
       ["Registration Number", v.plate],
       ["Next Renewal Date", dmy(v.reg_expiry)],
       ["Reporting Month", monthLabel],
+      ["Petrol Price (AED / litre)", perLitre(fuel?.petrol)],
+      ["Diesel Price (AED / litre)", perLitre(fuel?.diesel)],
     ],
     heads: ["S. No.", "Date", "Starting KM", "Ending KM", "KM per Trip", "Cumulative KM", "Petrol Cost", "Cumulative Petrol Cost",
       "Workshop Cost", "Type of Repair", "Fine Date", "Fine Amount", "Fine Responsibility (Name)", "Total Fine", "petrol+w-shop+fine total amount"],
@@ -205,4 +207,20 @@ export function downloadTools(lines: ToolSheetRow[], items: InventoryItem[], out
     widths: [5, 24, 12, 20, 28, 14, 22, 9, 9, 9, 11],
   };
   save([{ name: "Tools Register", sheet: register }, { name: "Inventory", sheet: stock }], `Sunstar_Tools_Register_${ym}`, kind);
+}
+
+/* ========================================================== notes */
+
+export function downloadNotes(notes: Note[], scope: string, file: string) {
+  const sheet: Sheet = {
+    title: `NOTES · ${scope}`,
+    titleFill: "FFF2CC",
+    heads: ["S.No.", "Date", "Time", "Site", "Written By", "Note", "Status", "Done On"],
+    rows: notes.map((n, i) => {
+      const l = noteLine(n);
+      return [i + 1, l.date, l.time, n.site, n.author_name, l.text, l.status, l.doneOn];
+    }),
+    widths: [6, 12, 8, 26, 20, 70, 10, 12],
+  };
+  save([{ name: "Notes", sheet }], file, "xlsx");
 }

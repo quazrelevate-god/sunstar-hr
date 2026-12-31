@@ -21,7 +21,7 @@ import stampUrl from "../assets/invoice-stamp.jpg";
 import stampPngUrl from "../assets/invoice-stamp.png";
 import { applyLive, blankSoaRow, buildSoa, sameInvoice, soaLive, soaToSave } from "../lib/soa";
 import type { SavedSoaRow, SoaDoc, SoaLive } from "../lib/soa";
-import { EDIT, Field, MoneyField, Area, ClientNameField, LetterheadGap, RowDelete, missing } from "./invoiceFields";
+import { Field, MoneyField, VatField, Area, ClientNameField, LetterheadGap, RowDelete, missing } from "./invoiceFields";
 import { ProformaSheet, SummarySheet } from "./ProgressSheets";
 import { TableSheet } from "./TableSheet";
 import { SoaSheet } from "./SoaSheet";
@@ -895,8 +895,7 @@ export function InvoiceModal({ rows, history, periodStart, scope, onClose, flash
                   <tr>
                     <td colSpan={5} className={cell}>
                       <span className="inline-flex items-baseline justify-end gap-1">VAT (
-                        <input value={inv.vatRate} onChange={(e) => set("vatRate", e.target.value)} inputMode="decimal"
-                          className={`${EDIT} !w-10 text-center !mx-0`} />%)</span>
+                        <VatField value={inv.vatRate} onChange={(v) => set("vatRate", v)} />%)</span>
                     </td>
                     <td className={cell}>{fmtMoney(t.vat)}</td>
                   </tr>

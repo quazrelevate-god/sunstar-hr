@@ -25,6 +25,7 @@ export const TABLES: { name: string; label: string; order: string[] }[] = [
   { name: "sunstar_vehicles",         label: "Vehicles",              order: ["id"] },
   { name: "sunstar_vehicle_requests", label: "Vehicle requests",      order: ["id"] },
   { name: "sunstar_vehicle_logs",     label: "Vehicle register",      order: ["id"] },
+  { name: "sunstar_fuel_prices",      label: "Fuel prices",           order: ["month"] },
   { name: "sunstar_petty_cash",       label: "Petty cash",            order: ["id"] },
   { name: "sunstar_notes",            label: "Notes",                 order: ["id"] },
 ];
